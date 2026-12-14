@@ -6,9 +6,9 @@
 
 ## 下载完整网站
 
-当前工作区已包含 V3.1。直接在此文件夹双击 `启动地图.cmd` 可使用新版。GitHub 的公开完整包当前为 V3.0.0，解压后可单独启动。局域网协作、分区服况、服务器列表和公开玩家资料需要 Node.js 20.11 或更新版本。[GitHub Releases](https://github.com/xinshuowl/wardogs-local-map/releases/latest)
+当前工作区与 GitHub Release 均包含 V3.1.0。直接在此文件夹双击 `启动地图.cmd` 可使用新版。完整包解压后可单独启动。局域网协作、分区服况、服务器列表和公开玩家资料需要 Node.js 20.11 或更新版本。[GitHub Releases](https://github.com/xinshuowl/wardogs-local-map/releases/latest)
 
-V3.1 运行所需的第四张地图资源已在本地工作区安装。V3.0.0 完整包含初版的三张地图及其运行资源、网站源码、宣传视频和封面。Git 仓库保留源码、基础底图、制作素材与验证脚本；大型模型、地形和瓦片通过 Release 完整包分发。GitHub 的 `Source code (zip)` 和 `git clone` 本身不包含这些大型资源。开发者可将完整包内的 `assets` 目录复制到克隆目录，保留相同的目录结构。
+V3.1.0 运行所需的第四张地图资源已安装。V3.1.0 完整包含四张地图及其运行资源、网站源码、宣传视频和封面。Git 仓库保留源码、基础底图、制作素材与验证脚本；大型模型、地形和瓦片通过 Release 完整包分发。GitHub 的 `Source code (zip)` 和 `git clone` 本身不包含这些大型资源。开发者可将完整包内的 `assets` 目录复制到克隆目录，保留相同的目录结构。
 
 Release 另提供宣传片 MP4 和 `SHA256SUMS.txt`。可用 PowerShell 的 `Get-FileHash 文件名 -Algorithm SHA256` 核对下载文件。包内 `RELEASE-MANIFEST.json` 记录各文件的路径、大小和 SHA-256；不包含个人标记备份、共享房间记录、机器进程信息及资源下载缓存。
 
