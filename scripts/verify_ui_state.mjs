@@ -38,7 +38,7 @@ function node() {
     value: '', innerHTML: '', hidden: false, dataset: {}, style: {},
     classList: { add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name), toggle: (name, enabled) => enabled ? classes.add(name) : classes.delete(name) },
     querySelector(selector) { if (!children.has(selector)) children.set(selector, node()); return children.get(selector); },
-    querySelectorAll: () => [], append() {}, insertAdjacentHTML() {}, setCustomValidity() {},
+    querySelectorAll: () => [], append() {}, insertAdjacentHTML() {}, setCustomValidity() {}, focus() {},
     setAttribute: (name, value) => attributes.set(name, String(value)), getAttribute: name => attributes.get(name) ?? null, removeAttribute: name => attributes.delete(name),
     addEventListener(name, listener, options = {}) { if (!listeners.has(name)) listeners.set(name, []); listeners.get(name).push({ listener, capture: options.capture === true }); },
     emit(name, event = {}) {
@@ -111,7 +111,8 @@ function appHarness() {
     mapPosition() {}, terrainReady: () => false, fitArtillery() {}, scheduleRender() {}, closeSidebar() {}, openSidebar() {}, buildMarkers() {}, buildZones() {},
     setTab(tab) { context.state.tab = tab; }, persist() { counters.persisted++; },
     notifications: [], notify(message) { context.notifications.push(message); },
-    allPoints: () => [], kinds: {}, icon: () => '', escape: String,
+    sidebarTabs: ['layers', 'saved', 'filters', 'room'], maps: { [map.id]: map },
+    closeTour() {}, allPoints: () => [], kinds: {}, icon: () => '', escape: String,
     factions: [{ name: 'neutral', color: '#fff' }, { name: 'blue', color: '#00f' }]
   };
   class FakeArtillery {
@@ -358,6 +359,26 @@ await test('clearing search removes stale results before Enter can locate them',
   assert.equal(current.context.element('search-results').hidden, true);
 });
 
+await test('search finds points on other maps, lists their maps, and ranks exact names before current-map partial matches', () => {
+  const { context, functions } = appHarness();
+  const current = { ...map, name: 'Bakurani', zh: '巴库拉尼' };
+  const remote = { id: 'sabatulo', name: 'Sabatulo', zh: '萨巴图洛' };
+  context.maps = { [current.id]: current, [remote.id]: remote };
+  context.allPoints = id => id === current.id
+    ? [{ id: 'local-tower', name: 'Tower 12', kind: 'towers' }]
+    : [{ id: 'remote-tower', name: 'Tower 1', kind: 'towers' }];
+  context.kinds = { towers: { name: '控制塔', color: '#d5ed79' } };
+  context.element('search').value = 'Tower 1';
+  functions.searchPoints();
+  const results = context.element('search-results').innerHTML;
+  assert.ok(results.indexOf('remote-tower') < results.indexOf('local-tower'));
+  assert.match(results, /data-locate="remote-tower" data-map-id="sabatulo"/);
+  assert.match(results, /萨巴图洛 · 控制塔/);
+  context.element('search').value = '萨巴图洛 tower 1';
+  functions.searchPoints();
+  assert.doesNotMatch(context.element('search-results').innerHTML, /local-tower/);
+});
+
 await test('completed routes stay visible until another map tool is activated', () => {
   const current = appHarness();
   current.context.state.tool = 'route';
@@ -369,6 +390,40 @@ await test('completed routes stay visible until another map tool is activated', 
   assert.equal(current.context.state.drawing.length, 0);
   assert.equal(current.context.element('measurement-card').hidden, true);
   assert.equal(current.context.element('minimap').hidden, false);
+});
+
+await test('shared routes reopen the measurement card and leave point entry inactive', async () => {
+  const current = appHarness();
+  const { state, element } = current.context;
+  Object.assign(state, { mapId: map.id, tool: 'route', drawing: [[1, 1]], settings: {}, layers: { towers: true }, width: 1000, height: 800 });
+  element('measurement-card').hidden = true;
+  let focus;
+  const apply = vm.runInNewContext(appFunction('applyShared') + '\napplyShared', {
+    state, currentMap: map, workspace: null, sharedRequest: 0, defaultLayers: { towers: true },
+    buildLayers() {}, buildMarkers() {}, buildZones() {}, updateSettings() {}, persist() {}, scheduleRender() {},
+    setTool: current.functions.setTool,
+    centerOn(position) { focus = [...position]; }
+  });
+  assert.equal(await apply({ map: map.id, layers: { towers: true }, route: [[100, 100], [120, 200]] }), true);
+  assert.equal(state.tool, null);
+  assert.equal(state.drawingMode, 'route');
+  assert.deepEqual(JSON.parse(JSON.stringify(state.drawing)), [[100, 100], [120, 200]]);
+  assert.deepEqual(focus, [110, 150]);
+  assert.equal(element('measurement-card').hidden, false);
+  assert.equal(element('minimap').hidden, true);
+});
+
+await test('first visit starts in fast 2D while an explicit 3D preference is restored', () => {
+  const expression = appSource.match(/const startupDimension = ([^;]+);/)?.[1];
+  assert.ok(expression, 'Missing startup dimension selection');
+  const dimension = new Function('location', 'stored', 'return (' + expression + ')');
+  assert.equal(dimension({ protocol: 'https:' }, {}), '2d');
+  assert.equal(dimension({ protocol: 'https:' }, { dimension: '2d' }), '2d');
+  assert.equal(dimension({ protocol: 'https:' }, { dimension: '3d' }), '2d');
+  assert.equal(dimension({ protocol: 'https:' }, { dimension: '3d', dimensionExplicit: true }), '3d');
+  assert.equal(dimension({ protocol: 'file:' }, { dimension: '3d', dimensionExplicit: true }), '2d');
+  assert.match(appSource, /dimensionExplicit: state\.dimensionExplicit/);
+  assert.match(appSource, /setDimension\(target\.dataset\.dimension, true\)/);
 });
 
 await test('startup restores control selection and starts 3D before optional workspace import', () => {

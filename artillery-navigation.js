@@ -36,7 +36,7 @@ export class ArtilleryNavigation {
     canvas.addEventListener('pointercancel', stopDrag);
     document.addEventListener('mousemove', event => { if (this.mode && document.pointerLockElement === canvas) this.look(event.movementX, event.movementY); });
     document.addEventListener('keydown', event => {
-      if (!this.mode || event.target.closest('input,textarea,select') || document.querySelector('dialog[open]') || !movementCodes.has(event.code)) return;
+      if (!this.mode || event.target.closest('input,textarea,select,button,a,summary') || document.querySelector('dialog[open]') || !movementCodes.has(event.code)) return;
       event.preventDefault();
       this.keys.add(event.code); this.queuedKeys.add(event.code); terrain.invalidate();
     });

@@ -1,0 +1,153 @@
+{
+  "source": {
+    "build": "CL533731",
+    "repository": "https://github.com/Kiyogitpy/wardogs-data-docs",
+    "commit": "ffa9ab68af7366650c23a77ea5574f7a742ee495",
+    "path": "data/Wardogs/Plugins/GameFeatures/ControlZone/Content/ControlZone/Config/",
+    "assets": [
+      "DA_ControlZone_Config_Russia.json",
+      "DA_ControlZoneConfig_SniperShowdown_Russia.json"
+    ],
+    "unit": "metres"
+  },
+  "configs": [
+    {
+      "mode": "Standard",
+      "zone": {
+        "center": [
+          -181.46580000000003,
+          -59.159507000000005,
+          132.14111
+        ],
+        "extents": [
+          550,
+          550,
+          150
+        ],
+        "hotZone": {
+          "extents": [
+            85,
+            85,
+            150
+          ]
+        }
+      },
+      "alternatives": [
+        {
+          "id": "ZoneAlternator.Sabartulo.Hospital.Circle",
+          "weight": 2,
+          "zone": {
+            "center": [
+              -181.46580000000003,
+              -59.159507000000005,
+              132.14111
+            ],
+            "extents": [
+              500,
+              500,
+              500
+            ],
+            "hotZone": {
+              "extents": [
+                85,
+                85,
+                500
+              ]
+            }
+          }
+        },
+        {
+          "id": "ZoneAlternator.Sabartulo.Bazaar.Circle",
+          "weight": 1,
+          "zone": {
+            "center": [
+              -20.343143,
+              59.32885,
+              132.14111
+            ],
+            "extents": [
+              500,
+              500,
+              500
+            ],
+            "hotZone": {
+              "extents": [
+                85,
+                85,
+                500
+              ]
+            }
+          }
+        },
+        {
+          "id": "ZoneAlternator.Sabartulo.River.Circle",
+          "weight": 1,
+          "zone": {
+            "center": [
+              -353.0758,
+              55.82325,
+              132.14111
+            ],
+            "extents": [
+              500,
+              500,
+              500
+            ],
+            "hotZone": {
+              "extents": [
+                85,
+                85,
+                500
+              ]
+            }
+          }
+        },
+        {
+          "id": "ZoneAlternator.Sabartulo.Hillside.Circle",
+          "weight": 1,
+          "zone": {
+            "center": [
+              61.53533,
+              -149.32165,
+              132.14111
+            ],
+            "extents": [
+              500,
+              500,
+              500
+            ],
+            "hotZone": {
+              "extents": [
+                85,
+                85,
+                500
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "mode": "SniperShowdown",
+      "zone": {
+        "center": [
+          -402.2658,
+          -658.6595,
+          132.14111
+        ],
+        "extents": [
+          350,
+          350,
+          170
+        ],
+        "hotZone": {
+          "extents": [
+            75,
+            75,
+            170
+          ]
+        }
+      }
+    }
+  ]
+}

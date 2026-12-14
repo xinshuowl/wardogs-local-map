@@ -22,3 +22,6 @@ assets/tiles/
 promotional-video/*.mp4
 promotional-video/*.wav
 promotional-video/review/media-info.json
+
+# Local Chromium performance profile (generated, not source)
+.perf-chrome/

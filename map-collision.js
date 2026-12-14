@@ -1,3 +1,4 @@
+import { versionedAsset } from './asset-url.js';
 export function segmentBoxHit(start, end, bounds) {
   let enter = 0;
   let leave = 1;
@@ -95,7 +96,7 @@ export class MapCollision {
     if (!record.available.has(key)) return [];
     if (!record.jobs.has(key)) record.jobs.set(key, (async () => {
       const tile = record.available.get(key);
-      const response = await fetch('./assets/models/' + map.id + '/' + tile.file);
+      const response = await fetch(versionedAsset('./assets/models/' + map.id + '/' + tile.file, tile.sha256));
       if (!response.ok) throw new Error('碰撞区块缺失：' + key);
       const buffer = await response.arrayBuffer();
       if (buffer.byteLength !== tile.bytes) throw new Error('碰撞区块长度错误');

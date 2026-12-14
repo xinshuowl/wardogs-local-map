@@ -1,3 +1,5 @@
+import { MAP_IDS } from './field-plans.js';
+
 const colors = ['#d5ed79', '#edc079', '#72b6e8', '#ef708d', '#ffffff'];
 const types = ['freehand', 'circle', 'line', 'rectangle', 'area', 'text', 'icon'];
 const icons = ['◎', '⚑', '⊕', '△', '□', '✚'];
@@ -11,7 +13,7 @@ export function createLocalId(prefix) {
 }
 
 export function validShape(shape) {
-  if (!shape || typeof shape.id !== 'string' || !/^shape-[a-z0-9-]{1,100}$/i.test(shape.id) || !['bakurani', 'ozeti', 'zestafona'].includes(shape.mapId) || !types.includes(shape.type) || !colors.includes(shape.color) || ![1, 2, 3, 5, 8].includes(shape.width)) return false;
+  if (!shape || typeof shape.id !== 'string' || !/^shape-[a-z0-9-]{1,100}$/i.test(shape.id) || !MAP_IDS.includes(shape.mapId) || !types.includes(shape.type) || !colors.includes(shape.color) || ![1, 2, 3, 5, 8].includes(shape.width)) return false;
   if (!Array.isArray(shape.points) || shape.points.length < 1 || shape.points.length > 2048 || !shape.points.every(validPoint)) return false;
   if (['line', 'circle', 'rectangle'].includes(shape.type) && shape.points.length !== 2 || shape.type === 'area' && shape.points.length < 3 || shape.type === 'freehand' && shape.points.length < 2 || ['text', 'icon'].includes(shape.type) && shape.points.length !== 1) return false;
   return typeof shape.text === 'string' && shape.text.length <= 120 && (shape.type !== 'text' || shape.text.trim().length > 0) && (shape.type !== 'icon' || icons.includes(shape.text));

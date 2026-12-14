@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { mkdtemp, writeFile, unlink, rmdir } from 'node:fs/promises';
 import * as THREE from '../vendor/three/three.module.js';
 import { SpatialColliders } from '../spatial-colliders.js';
 import { PropView } from '../prop-view.js';
@@ -506,6 +508,8 @@ geometry.dispose(); material.dispose();
 const probe = createServer(); await new Promise(resolveReady => probe.listen(0, '127.0.0.1', resolveReady));
 const port = probe.address().port; await new Promise(resolveClosed => probe.close(resolveClosed));
 const root = resolve(import.meta.dirname, '..');
+const fixture = await mkdtemp(resolve(root, 'assets', 'cache-qa-'));
+const binary = resolve(fixture, 'rebuild.bin');
 const server = spawn(process.execPath, ['server.mjs'], { cwd: root, env: { ...process.env, PORT: String(port), MAP_HOST: '127.0.0.1' }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
 try {
   await new Promise((resolveReady, reject) => {
@@ -523,9 +527,38 @@ try {
   const stale = await fetch(base + '/README.md', { headers: { 'If-None-Match': 'W/"stale"' } }); assert.equal(stale.status, 200); assert.equal(await stale.text(), content);
   const modified = await fetch(base + '/README.md', { headers: { 'If-Modified-Since': first.headers.get('last-modified') } }); assert.equal(modified.status, 304);
   const head = await fetch(base + '/README.md', { method: 'HEAD' }); assert.equal(head.status, 200); assert.equal(Number(head.headers.get('content-length')), Buffer.byteLength(content));
+  const asset = base + '/assets/' + fixture.split(/[\\/]/).at(-1) + '/rebuild.bin';
+  const hash = body => createHash('sha256').update(body).digest('hex');
+  const previousVersion = hash('before');
+  const versioned = asset + '?v=' + previousVersion;
+  await writeFile(binary, 'before');
+  const [verified, parallelHead] = await Promise.all([fetch(versioned), fetch(versioned, { method: 'HEAD' })]);
+  assert.equal(verified.status, 200);
+  assert.equal(await verified.text(), 'before');
+  assert.equal(verified.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  assert.equal(verified.headers.get('etag'), '"' + previousVersion + '"');
+  assert.equal(parallelHead.headers.get('cache-control'), verified.headers.get('cache-control'));
+  const immutable304 = await fetch(versioned, { headers: { 'If-None-Match': verified.headers.get('etag') } });
+  assert.equal(immutable304.status, 304);
+  assert.match(immutable304.headers.get('cache-control'), /immutable/);
+  for (const url of [asset, asset + '?v=invalid', versioned + '&v=' + previousVersion]) {
+    assert.equal((await fetch(url, { method: 'HEAD' })).headers.get('cache-control'), 'no-cache');
+  }
+  await writeFile(binary, 'after!');
+  const oldVersion = await fetch(versioned);
+  assert.equal(oldVersion.headers.get('cache-control'), 'no-cache');
+  assert.equal(await oldVersion.text(), 'after!');
+  const rebuilt = await fetch(asset + '?v=' + hash('after!'));
+  assert.match(rebuilt.headers.get('cache-control'), /immutable/);
+  assert.equal(await rebuilt.text(), 'after!');
+  const manifest = await fetch(base + '/assets/terrain/manifest.json?v=' + previousVersion);
+  assert.equal(manifest.headers.get('cache-control'), 'no-cache');
+  await manifest.arrayBuffer();
   for (const path of ['/.local-data/server-4173.log', '/%2elocal-data/server-4173.log', '/.validation/replica-2026-10-03.json']) assert.equal((await fetch(base + path)).status, 403);
   for (const path of ['/assets%5c..%5c.validation%5csynthetic.txt', '/assets%5c..%5c.local-data%5csynthetic.txt']) assert.equal((await fetch(base + path)).status, 403, 'Encoded Windows separators must not bypass private-directory protection');
 } finally {
   if (server.exitCode === null && server.signalCode === null) await new Promise(resolveExit => { server.once('exit', resolveExit); server.kill(); });
+  try { await unlink(binary); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  await rmdir(fixture);
 }
-console.log('PASS: sliced frame budgets/sorting/normals, atomic LOD and terrain swaps, shared-material multi-draw and fallbacks, shader warmup/cancel, local collision candidates ' + localCandidates + '/2500, full-map preload/cancel/failures, navigation coverage and stable coarse/LOD budgets, cached instance uploads, exact terrain sampling/topology, no hover scans during navigation, stable auto-quality resources, gzip and HTTP conditional caching, private-directory protection');
+console.log('PASS: sliced frame budgets/sorting/normals, atomic LOD and terrain swaps, shared-material multi-draw and fallbacks, shader warmup/cancel, local collision candidates ' + localCandidates + '/2500, full-map preload/cancel/failures, navigation coverage and stable coarse/LOD budgets, cached instance uploads, exact terrain sampling/topology, no hover scans during navigation, stable auto-quality resources, gzip, conditional caching and verified immutable assets, private-directory protection');

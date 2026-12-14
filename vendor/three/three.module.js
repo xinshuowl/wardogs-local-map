@@ -8644,6 +8644,7 @@ function WebGLShadowMap( renderer, objects, capabilities ) {
 		let result = null;
 
 		const customMaterial = ( light.isPointLight === true ) ? object.customDistanceMaterial : object.customDepthMaterial;
+		const alphaTest = material.alphaToCoverage === true ? 0.5 : material.alphaTest; // approximate alphaToCoverage
 
 		if ( customMaterial !== undefined ) {
 
@@ -8655,8 +8656,7 @@ function WebGLShadowMap( renderer, objects, capabilities ) {
 
 			if ( ( renderer.localClippingEnabled && material.clipShadows === true && Array.isArray( material.clippingPlanes ) && material.clippingPlanes.length !== 0 ) ||
 				( material.displacementMap && material.displacementScale !== 0 ) ||
-				( material.alphaMap && material.alphaTest > 0 ) ||
-				( material.map && material.alphaTest > 0 ) ||
+				( alphaTest > 0 && ( material.alphaMap || material.map ) ) ||
 				( material.alphaToCoverage === true ) ) {
 
 				// in this case we need a unique material instance reflecting the
@@ -8702,9 +8702,11 @@ function WebGLShadowMap( renderer, objects, capabilities ) {
 
 		}
 
-		result.alphaMap = material.alphaMap;
-		result.alphaTest = ( material.alphaToCoverage === true ) ? 0.5 : material.alphaTest; // approximate alphaToCoverage by using a fixed alphaTest value
-		result.map = material.map;
+		// WARDOGS: Opaque depth draws do not sample color. Keeping their maps on
+		// the shared depth material can retain a disposed bitmap across maps.
+		result.alphaMap = alphaTest > 0 ? material.alphaMap : null;
+		result.alphaTest = alphaTest;
+		result.map = alphaTest > 0 ? material.map : null;
 
 		result.clipShadows = material.clipShadows;
 		result.clippingPlanes = material.clippingPlanes;

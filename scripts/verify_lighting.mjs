@@ -6,6 +6,7 @@ import { ScenePerformance } from '../scene-performance.js';
 import { TerrainEnvironment, temperatureColor } from '../terrain-environment.js';
 import { ArtilleryScene } from '../artillery-scene.js';
 import { fogRange, skyColors } from '../scene-atmosphere.js';
+import { applyTerrainColor, applyGroundMaterial } from '../ground-material.js';
 import { resolveModelMaterial } from '../model-materials.js';
 import { PropView } from '../prop-view.js';
 import { access } from 'node:fs/promises';
@@ -108,7 +109,7 @@ check('late caster or weapon changes refresh shadows while the camera stays stil
   assert.equal(terrain.renderer.domElement.dataset.shadows, 'off');
 });
 
-check('all three skies preserve their sun direction after moving the target', () => {
+check('all four maps have isolated first-frame direct lighting, fog and background', () => {
   const terrain = terrainFor();
   const environment = new TerrainEnvironment(terrain);
   for (const record of Object.values(records)) {
@@ -121,12 +122,18 @@ check('all three skies preserve their sun direction after moving the target', ()
     assert.ok(terrain.hemisphere.intensity > record.sky.skyLightIntensity);
     assert.equal(environment.sky.colorSpace, THREE.LinearSRGBColorSpace);
     assert.equal(terrain.scene.background, environment.sky);
+    assert.equal(terrain.renderer.domElement.dataset.skyWorld, record.sky.world);
+    assert.equal(terrain.scene.environment, null, 'Reflection generation waits until after the first frame');
     assert.ok(terrain.scene.fog.color.equals(skyColors(record.sky).horizon));
     let disposed = 0;
     environment.sky.addEventListener('dispose', () => disposed++);
     environment.clear();
     assert.equal(disposed, 1);
     assert.equal(terrain.scene.background, null);
+    assert.equal(terrain.scene.fog, null);
+    assert.equal(terrain.renderer.domElement.dataset.skyWorld, undefined);
+    assert.equal(terrain.sun.intensity, 1.4);
+    assert.equal(terrain.hemisphere.intensity, 1.5);
     assert.equal(terrain.scene.environment, null);
   }
 });
@@ -159,18 +166,77 @@ check('high flight shadows stay on the ground and distant coverage extends beyon
   }
 });
 
-check('distant shadow throttling eventually applies the final caster change', () => {
-  const terrain = terrainFor(); terrain.distantSun = new THREE.DirectionalLight('#fff', 0);
-  const performance = Object.create(ScenePerformance.prototype); performance.terrain = terrain;
-  performance.updateShadows(1000); const before = performance.distantShadowStamp;
-  terrain.shadowRevision = 5; performance.updateShadows(1100);
-  assert.equal(performance.distantShadowStamp, before);
-  performance.updateShadows(1401); assert.notEqual(performance.distantShadowStamp, before);
+check('both shadow cascades share a frame for panning and late casters', () => {
+  const terrain = terrainFor();
+  terrain.distantSun = new THREE.DirectionalLight('#fff', 0);
+  const performance = Object.assign(Object.create(ScenePerformance.prototype), { terrain });
+  const clearShadowRequests = () => {
+    terrain.renderer.shadowMap.needsUpdate = false;
+    terrain.sun.shadow.needsUpdate = terrain.distantSun.shadow.needsUpdate = false;
+  };
+  performance.updateShadows(1000);
+  const stamps = () => [performance.shadowStamp, performance.distantShadowStamp];
+  const original = stamps();
+  clearShadowRequests();
+  terrain.camera.position.x += 40;
+  performance.updateShadows(1050);
+  assert.deepEqual(stamps(), original);
+  assert.ok(terrain.invalidations > 0);
+  performance.updateShadows(1100);
+  stamps().forEach((stamp, index) => assert.notEqual(stamp, original[index]));
+  assert.equal(terrain.sun.shadow.needsUpdate, true);
+  assert.equal(terrain.distantSun.shadow.needsUpdate, true);
+  clearShadowRequests();
+  const invalidations = terrain.invalidations;
+  performance.updateShadows(1110);
+  assert.equal(terrain.invalidations, invalidations, 'Static shadows do not schedule redundant frames');
+  assert.equal(terrain.renderer.shadowMap.needsUpdate, false);
+  terrain.shadowRevision = 5;
+  performance.updateShadows(1200);
+  assert.equal(terrain.sun.shadow.needsUpdate, true);
+  assert.equal(terrain.distantSun.shadow.needsUpdate, true);
   assert.equal(terrain.renderer.domElement.dataset.shadows, 'cascaded');
   const shader = { fragmentShader: '#include <lights_fragment_begin>' };
-  const material = applySceneShadows(new THREE.MeshStandardMaterial()); material.onBeforeCompile(shader);
+  const material = applySceneShadows(new THREE.MeshStandardMaterial());
+  material.onBeforeCompile(shader);
   assert.ok(shader.fragmentShader.includes('mix(farShade, nearShade, nearWeight)'));
   assert.ok(shader.fragmentShader.includes('smoothstep(0.78, 0.98, farEdge)'));
+  material.dispose();
+});
+
+check('preview and full ground share their aerial color grade and smoothly add relief', () => {
+  const terrain = terrainFor();
+  terrain.map = { bounds: [0, 0, 1632000] };
+  terrain.brightnessUniform = { value: 1 };
+  terrain.saturationUniform = { value: .72 };
+  const environment = new TerrainEnvironment(terrain);
+  const material = new THREE.MeshStandardMaterial();
+  const compile = () => {
+    const input = THREE.ShaderLib.standard;
+    const shader = { uniforms: {}, fragmentShader: input.fragmentShader, vertexShader: input.vertexShader };
+    material.onBeforeCompile(shader);
+    return shader;
+  };
+  applyTerrainColor(material, terrain);
+  applySceneShadows(material);
+  const preview = compile();
+  applyGroundMaterial(material, terrain, { layers: ['Grass'] }, [new THREE.Texture()], [new THREE.Texture()], new THREE.Texture(), environment.groundMix);
+  const detail = compile();
+  const aerialGrade = 'diffuseColor.rgb = aerialGrade *';
+  assert.ok(preview.fragmentShader.includes(aerialGrade));
+  assert.ok(detail.fragmentShader.indexOf(aerialGrade) < detail.fragmentShader.indexOf('vec3 textured'));
+  assert.ok(!detail.fragmentShader.includes('outgoingLight = mix(outgoingLight, diffuseColor.rgb'));
+  assert.equal(detail.uniforms.atlasBrightness, preview.uniforms.atlasBrightness);
+  assert.equal(detail.uniforms.groundDetailMix.value, 0);
+  environment.groundReady = true;
+  environment.update(10);
+  environment.update(170);
+  assert.equal(detail.uniforms.groundDetailMix.value, .5);
+  environment.update(330);
+  assert.equal(detail.uniforms.groundDetailMix.value, 1);
+  const frames = terrain.invalidations;
+  environment.update(500);
+  assert.equal(terrain.invalidations, frames);
   material.dispose();
 });
 

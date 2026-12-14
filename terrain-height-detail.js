@@ -1,3 +1,5 @@
+import { versionedAsset } from './asset-url.js';
+
 let manifestPromise;
 export function sceneManifest() {
   manifestPromise ||= fetch('./assets/scene-manifest.json').then(response => { if (!response.ok) throw new Error('精细场景清单缺失'); return response.json(); }).catch(error => { manifestPromise = null; throw error; });
@@ -7,7 +9,10 @@ export function sceneManifest() {
 export class DetailHeightStore {
   constructor() { this.maps = new Map(); }
   async record(map) {
-    if (!this.maps.has(map.id)) this.maps.set(map.id, sceneManifest().then(manifest => ({ descriptor: manifest[map.id]?.detail || null, tiles: new Map(), jobs: new Map(), version: 0 })).catch(error => { this.maps.delete(map.id); throw error; }));
+    if (!this.maps.has(map.id)) this.maps.set(map.id, sceneManifest().then(manifest => {
+      const entry = manifest[map.id];
+      return { descriptor: entry?.detail || null, files: entry?.files, tiles: new Map(), jobs: new Map(), version: 0 };
+    }).catch(error => { this.maps.delete(map.id); throw error; }));
     const record = await this.maps.get(map.id); this[map.id] = record; return record;
   }
   version(mapId) { return this[mapId]?.version || 0; }
@@ -41,7 +46,9 @@ export class DetailHeightStore {
     const descriptor = record.descriptor; const key = column + '_' + row;
     if (record.tiles.has(key)) { record.tiles.get(key).lastUsed = record.accessVersion = (record.accessVersion || 0) + 1; return; }
     if (!record.jobs.has(key)) record.jobs.set(key, (async () => {
-      const response = await fetch('./' + descriptor.directory + '/' + key + '.bin'); if (!response.ok) throw new Error('精细高度区块缺失：' + key);
+      const path = descriptor.directory + '/' + key + '.bin';
+      const response = await fetch(versionedAsset('./' + path, record.files?.[path]?.sha256));
+      if (!response.ok) throw new Error('精细高度区块缺失：' + key);
       const buffer = await response.arrayBuffer(); const width = Math.min(descriptor.samples, descriptor.cols - column * descriptor.samples); const height = Math.min(descriptor.samples, descriptor.rows - row * descriptor.samples);
       if (buffer.byteLength !== width * height * 2) throw new Error('精细高度区块长度无效');
       const view = new DataView(buffer); const values = new Uint16Array(width * height); for (let index = 0; index < values.length; index++) values[index] = view.getUint16(index * 2, true);

@@ -10,7 +10,11 @@ export class TerrainDetail {
   }
 
   clear(resetMaterial = false) {
-    if (this.patch) { this.terrain.scene.remove(this.patch); this.patch.geometry.dispose(); }
+    if (this.patch) {
+      this.terrain.scene.remove(this.patch);
+      this.patch.geometry.dispose();
+      this.terrain.shadowRevision = (this.terrain.shadowRevision || 0) + 1;
+    }
     const base = this.terrain.mesh?.geometry;
     if (base?.userData.completeIndex) { base.index.array.set(base.userData.completeIndex); base.index.needsUpdate = true; base.setDrawRange(0, base.userData.completeIndex.length); }
     this.patch = null;
@@ -45,7 +49,7 @@ export class TerrainDetail {
     const top = Math.max(0, centerRow - span);
     const right = Math.min(terrain.meshColumns - 1, centerColumn + span);
     const bottom = Math.min(terrain.meshRows - 1, centerRow + span);
-    const signature = [enabled, left, top, right, bottom, terrain.heightFactor, terrain.map.id, refinement, detailHeights.version(terrain.map.id)].join(':');
+    const signature = [enabled, left, top, right, bottom, terrain.heightFactor, terrain.map.id, refinement, detailHeights.version(terrain.map.id), Boolean(terrain.textureSources?.[1])].join(':');
     const requestKey = [terrain.map.id, left, top, right, bottom].join(':');
     if (usePrecision && this.precisionRequest !== requestKey && performance.now() >= (this.precisionRetryAt || 0)) {
       this.precisionRequest = requestKey;
@@ -111,7 +115,7 @@ export class TerrainDetail {
     let material = terrain.terrainMaterial;
     const detail = terrain.map.detail;
     const detailSize = detail.size || 512;
-    if (terrain.textureSources && first[0] >= detail.x && first[1] >= detail.y && last[0] <= detail.x + detailSize && last[1] <= detail.y + detailSize) {
+    if (terrain.textureSources?.[1] && first[0] >= detail.x && first[1] >= detail.y && last[0] <= detail.x + detailSize && last[1] <= detail.y + detailSize) {
       if (!this.detailTexture) {
         this.detailTexture = new THREE.Texture(terrain.textureSources[1]);
         this.detailTexture.colorSpace = THREE.SRGBColorSpace;
@@ -120,6 +124,7 @@ export class TerrainDetail {
         this.detailMaterial = terrain.terrainMaterial.clone();
         this.detailMaterial.map = this.detailTexture;
         this.detailMaterial.onBeforeCompile = terrain.terrainMaterial.onBeforeCompile;
+        this.detailMaterial.customProgramCacheKey = terrain.terrainMaterial.customProgramCacheKey;
       }
       material = this.detailMaterial;
       for (let index = 0; index < columns * rows; index++) {

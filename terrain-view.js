@@ -4,24 +4,38 @@ import { PropView } from './prop-view.js';
 import { TerrainDetail } from './terrain-detail.js';
 import { ScenePerformance } from './scene-performance.js';
 import { ArtilleryScene } from './artillery-scene.js';
-import { detailHeights } from './terrain-height-detail.js';
+import { detailHeights, sceneManifest } from './terrain-height-detail.js';
 import { TerrainEnvironment } from './terrain-environment.js';
+import { applyTerrainColor } from './ground-material.js';
 import { terrainDepthMaterial, applySceneShadows } from './scene-shadows.js';
+import { versionedAsset } from './asset-url.js';
 
 const clamp = (value, minimum, maximum) => Math.max(minimum, Math.min(maximum, value));
 const hiddenPosition = [-100000, -100000];
 
-function loadImage(url) {
+const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
+function loadImage(url, signal, priority = 'auto') {
   return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
     const image = new Image();
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error('本地地形纹理未能加载。'));
+    image.decoding = 'async';
+    image.fetchPriority = priority;
+    const finish = () => signal.removeEventListener('abort', abort);
+    const abort = () => {
+      image.onload = image.onerror = null;
+      image.removeAttribute?.('src');
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    image.onload = () => { finish(); resolve(image); };
+    image.onerror = () => { finish(); reject(new Error('本地地形纹理未能加载。')); };
     image.src = url;
   });
 }
 
-async function readLocal(url, type) {
-  const response = await fetch(url);
+async function readLocal(url, type, signal) {
+  const response = await fetch(url, { signal });
   if (!response.ok) throw new Error('本地 3D 资源缺失：' + url);
   return type === 'json' ? response.json() : response.arrayBuffer();
 }
@@ -33,7 +47,6 @@ export class TerrainView {
     this.active = false;
     this.ready = false;
     this.contextLost = false;
-    this.contextRestorePromise = null;
     this.revision = 0;
     this.frame = null;
     this.hoverFrame = null;
@@ -53,12 +66,14 @@ export class TerrainView {
     this.renderer.domElement.dataset.terrain = 'loading';
     container.append(this.renderer.domElement);
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#20281e');
+    this.baseBackground = new THREE.Color('#20281e');
+    this.scene.background = this.baseBackground;
     this.hemisphere = new THREE.HemisphereLight('#d9e5c8', '#38402b', 1.5);
     this.scene.add(this.hemisphere);
     const sun = new THREE.DirectionalLight('#fff0d3', 1.4);
     sun.position.set(-500, 1400, 700);
     this.scene.add(sun);
+    sun.shadow.autoUpdate = false;
     this.sun = sun;
     this.distantSun = new THREE.DirectionalLight('#ffffff', 0);
     this.distantSun.shadow.autoUpdate = false;
@@ -96,27 +111,38 @@ export class TerrainView {
     this.renderer.domElement.addEventListener('webglcontextlost', event => {
       event.preventDefault();
       this.contextLost = true;
+      this.contextLostMap = this.map?.id;
+      this.revision++;
+      this.terrainLoad?.abort();
+      clearTimeout(this.enhancementTimer);
       this.ready = false;
+      this.environment.clear();
       this.props.suspend();
       if (this.frame !== null) { cancelAnimationFrame(this.frame); this.frame = null; }
       this.callbacks.onContextLost?.();
     });
     this.renderer.domElement.addEventListener('webglcontextrestored', () => {
-      if (!this.contextLost || !this.map || this.contextRestorePromise) return;
+      if (!this.contextLost) return;
+      this.contextLost = false;
+      this.setActive(this.active);
+      if (!this.map) return;
       const map = this.map;
-      const camera = { position: this.camera.position.clone(), quaternion: this.camera.quaternion.clone(), target: this.controls.target.clone() };
-      this.contextRestorePromise = this.loadMap(map).then(restored => {
-        if (!restored || this.map?.id !== map.id) return;
-        this.camera.position.copy(camera.position);
-        this.camera.quaternion.copy(camera.quaternion);
-        this.controls.target.copy(camera.target);
-        this.controls.update();
-        this.contextLost = false;
+      const camera = this.contextLostMap === map.id ? { position: this.camera.position.clone(), quaternion: this.camera.quaternion.clone(), target: this.controls.target.clone() } : null;
+      const loading = this.loadMap(map);
+      const revision = this.revision;
+      loading.then(restored => {
+        if (!restored || revision !== this.revision) return;
+        if (camera) {
+          this.camera.position.copy(camera.position);
+          this.camera.quaternion.copy(camera.quaternion);
+          this.controls.target.copy(camera.target);
+          this.controls.update();
+        }
         this.callbacks.onContextRestored?.();
         this.invalidate();
       }).catch(error => {
-        this.callbacks.onError?.('3D 图形上下文恢复失败：' + error.message);
-      }).finally(() => { this.contextRestorePromise = null; });
+        if (revision === this.revision) this.callbacks.onError?.('3D 图形上下文恢复失败：' + error.message);
+      });
     });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
@@ -177,46 +203,52 @@ export class TerrainView {
   async loadMap(map) {
     const revision = ++this.revision;
     this.ready = false;
-    this.renderer.domElement.dataset.terrain = 'loading';
+    this.hasRenderedTerrain = false;
+    const metadata = this.renderer.domElement.dataset;
+    metadata.terrain = 'loading';
+    metadata.terrainFrame = 'pending';
+    metadata.terrainTexture = 'pending';
+    delete metadata.detailHeightError;
     this.map = map;
     this.clearTerrain();
+    this.callbacks.onEnhancement?.(false);
     this.props.report('loading');
-    this.invalidate();
+    if (this.contextLost) return false;
+    const { signal } = this.terrainLoad = new AbortController();
+
     this.manifestPromise ||= readLocal('assets/terrain/manifest.json', 'json').catch(error => { this.manifestPromise = null; throw error; });
-    const manifest = await this.manifestPromise;
+    const baseHeight = this.manifestPromise.then(manifest => {
+      signal.throwIfAborted();
+      const descriptor = manifest[map.id];
+      if (!descriptor) throw new Error('此地图没有本地高度数据。');
+      return readLocal(versionedAsset(descriptor.file, descriptor.sha256), 'buffer', signal).then(buffer => ({ descriptor, buffer }));
+    });
+    const preview = loadImage(map.preview || map.image, signal, 'high').catch(() => null);
+    const atmosphere = sceneManifest().then(manifest => manifest[map.id]?.sky).catch(() => null);
+    let height, image, sky;
+    try { [height, image, sky] = await Promise.all([baseHeight, preview, atmosphere]); }
+    catch (error) {
+      if (revision !== this.revision || signal.aborted) return false;
+      this.terrainLoad.abort();
+      throw error;
+    }
     if (revision !== this.revision) return false;
-    const descriptor = manifest[map.id];
-    if (!descriptor) throw new Error('此地图没有本地高度数据。');
-    const [buffer, image, detailImage] = await Promise.all([
-      readLocal(descriptor.file, 'buffer'), loadImage(map.image), loadImage(map.detailImage)
-    ]);
-    if (revision !== this.revision) return false;
-    if (buffer.byteLength !== descriptor.cols * descriptor.rows * 2) throw new Error('本地高度文件不完整，请重新生成地形包。');
+    const { descriptor, buffer } = height;
+    const count = descriptor.cols * descriptor.rows;
+    if (buffer.byteLength !== count * 2) throw new Error('本地高度文件不完整，请重新生成地形包。');
     this.descriptor = descriptor;
-    const view = new DataView(buffer);
-    this.heights = new Uint16Array(descriptor.cols * descriptor.rows);
-    for (let index = 0; index < this.heights.length; index++) this.heights[index] = view.getUint16(index * 2, true);
+    this.heights = new Uint16Array(buffer);
+    if (!littleEndian) {
+      const view = new DataView(buffer);
+      for (let index = 0; index < count; index++) this.heights[index] = view.getUint16(index * 2, true);
+    }
     this.metresToWorld = 2048 / (map.bounds[2] / 100);
     this.heightBaseline = descriptor.minimumMetres;
-    this.textureSources = [image, detailImage];
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = Math.min(4096, this.renderer.capabilities.maxTextureSize);
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('浏览器无法合成离线地图纹理。');
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    const textureScale = canvas.width / 2048;
-    context.drawImage(detailImage, map.detail.x * textureScale, map.detail.y * textureScale, 512 * textureScale, 512 * textureScale);
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    const anisotropy = this.renderProfile === 'high' ? 8 : this.renderProfile === 'low' ? 2 : 4;
-    texture.anisotropy = Math.min(anisotropy, this.renderer.capabilities.getMaxAnisotropy());
-    this.terrainMaterial = new THREE.MeshStandardMaterial({ map: texture, roughness: 1, metalness: 0, shadowSide: THREE.FrontSide });
-    this.terrainMaterial.onBeforeCompile = shader => {
-      shader.uniforms.atlasBrightness = this.brightnessUniform;
-      shader.uniforms.atlasSaturation = this.saturationUniform;
-      shader.fragmentShader = 'uniform float atlasBrightness; uniform float atlasSaturation;\n' + shader.fragmentShader;
-      shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\nfloat atlasLuma = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));\ndiffuseColor.rgb = mix(vec3(atlasLuma), diffuseColor.rgb, atlasSaturation) * atlasBrightness;');
-    };
+    this.textureSources = [image, null];
+    this.terrainEnhancements = { base: image && (!map.preview || map.preview === map.image) ? 'ready' : 'idle', detail: 'idle', heights: 'idle', environment: 'idle' };
+    metadata.terrainTexture = image ? (this.terrainEnhancements.base === 'ready' ? 'full' : 'preview') : 'fallback';
+    this.terrainMaterial = new THREE.MeshStandardMaterial({ map: this.createTerrainTexture(image), roughness: 1, metalness: 0, shadowSide: THREE.FrontSide });
+    applyTerrainColor(this.terrainMaterial, this);
     applySceneShadows(this.terrainMaterial);
     const geometry = this.createGeometry();
     this.mesh = new THREE.Mesh(geometry, this.terrainMaterial);
@@ -228,23 +260,97 @@ export class TerrainView {
     this.createSkirt();
     this.createGrid();
     this.ready = true;
-    const metadata = this.renderer.domElement.dataset;
     metadata.terrain = map.id;
     metadata.vertices = String(geometry.attributes.position.count);
     metadata.heightRange = descriptor.minimumMetres + ':' + descriptor.maximumMetres;
     metadata.heightVersion = descriptor.sourceVersion;
     metadata.heightFactor = String(this.heightFactor);
     this.focus(map.center, 100, true);
+    this.environment.skyFor(sky);
     this.setSettings(this.settings);
-    this.props.loadMap(map);
-    let detailRecord;
-    try { detailRecord = await detailHeights.record(map); }
-    catch (error) { if (revision === this.revision) this.ready = false; throw error; }
-    if (revision !== this.revision) return false;
-    this.detailDescriptor = detailRecord.descriptor;
-    this.environment.load(map);
     this.invalidate();
     return true;
+  }
+
+  createTerrainTexture(image) {
+    const texture = image
+      ? new THREE.Texture(image)
+      : new THREE.DataTexture(new Uint8Array([98, 106, 83, 255]), 1, 1);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    const anisotropy = this.renderProfile === 'high' ? 8 : this.renderProfile === 'low' ? 2 : 4;
+    texture.anisotropy = Math.min(anisotropy, this.renderer.capabilities.getMaxAnisotropy());
+    texture.needsUpdate = true;
+    return texture;
+  }
+
+  updateTerrainTexture() {
+    const [full, detail] = this.textureSources;
+    if (this.terrainEnhancements.base !== 'ready') return;
+    let image = full;
+    if (detail) {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = Math.min(4096, this.renderer.capabilities.maxTextureSize);
+      const context = canvas.getContext('2d');
+      if (context) {
+        const scale = canvas.width / 2048;
+        const { x, y, size = 512 } = this.map.detail;
+        context.drawImage(full, 0, 0, canvas.width, canvas.height);
+        context.drawImage(detail, x * scale, y * scale, size * scale, size * scale);
+        image = canvas;
+      }
+    }
+    const previous = this.terrainMaterial.map;
+    this.terrainMaterial.map = this.createTerrainTexture(image);
+    previous.dispose();
+    this.renderer.domElement.dataset.terrainTexture = image === full ? 'full' : 'detail';
+    this.invalidate();
+  }
+
+  startTerrainEnhancements() {
+    if (!this.ready || !this.hasRenderedTerrain || !this.terrainEnhancements || this.contextLost) return;
+    const { map, revision, terrainEnhancements: status } = this;
+    const { signal } = this.terrainLoad;
+    const current = () => revision === this.revision && !signal.aborted;
+    const run = (key, load, apply) => {
+      if (status[key] === 'ready' || status[key] === 'loading') return;
+      status[key] = 'loading';
+      return Promise.resolve().then(load).then(value => {
+        if (!current()) return;
+        status[key] = 'ready';
+        apply(value);
+      }).catch(error => {
+        if (!current()) return;
+        status[key] = 'error';
+        if (key === 'heights') this.renderer.domElement.dataset.detailHeightError = error.message;
+      }).finally(() => {
+        if (current()) this.callbacks.onEnhancement?.(Object.values(status).includes('error'));
+      });
+    };
+    const full = run('base', () => loadImage(map.image, signal), image => {
+      this.textureSources[0] = image;
+      this.updateTerrainTexture();
+    });
+    const detail = run('detail', () => loadImage(map.detailImage, signal, 'low'), image => {
+      this.textureSources[1] = image;
+      this.updateTerrainTexture();
+      this.invalidate();
+    });
+    const heights = run('heights', () => detailHeights.record(map), record => {
+      this.detailDescriptor = record.descriptor;
+      delete this.renderer.domElement.dataset.detailHeightError;
+      this.invalidate();
+    });
+    // Give the basemap and height index first use of the network and main thread.
+    Promise.all([full, detail, heights]).then(() => {
+      if (!current()) return;
+      run('environment', async () => {
+        if (await this.environment.load(map) === false) throw new Error('本地地表材质未能加载。');
+      }, () => {});
+    });
+    if (!this.modelsStarted) {
+      this.modelsStarted = true;
+      this.props.loadMap(map);
+    }
   }
 
   heightAt(position) {
@@ -355,8 +461,12 @@ export class TerrainView {
   }
 
   clearTerrain() {
+    this.terrainLoad?.abort();
+    clearTimeout(this.enhancementTimer);
     this.environment?.clear();
     this.detailDescriptor = null;
+    this.terrainEnhancements = null;
+    this.modelsStarted = false;
     this.performance?.clear();
     this.detail?.clear(true);
     this.textureSources = null;
@@ -369,6 +479,7 @@ export class TerrainView {
     }
     if (this.skirt) { this.scene.remove(this.skirt); this.skirt.geometry.dispose(); this.skirt.material.dispose(); }
     this.mesh = null;
+    this.terrainMaterial = null;
     this.terrainDepthMaterial?.dispose();
     this.terrainDepthMaterial = null;
     this.skirt = null;
@@ -416,9 +527,16 @@ export class TerrainView {
     if (control) {
       const points = Array.from({ length: 128 }, (_, index) => {
         const angle = index / 128 * Math.PI * 2;
-        return [control.position[0] + Math.cos(angle) * control.radius, control.position[1] + Math.sin(angle) * control.radius];
+        return [control.position[0] + Math.cos(angle) * control.radius, control.position[1] + Math.sin(angle) * (control.radiusY || control.radius)];
       });
       this.overlayGroup.add(this.surfaceLine(points, color, .9, true));
+      if (control.hotZone?.every(value => value > 0)) {
+        const rim = Array.from({ length: 64 }, (_, index) => {
+          const angle = index / 64 * Math.PI * 2;
+          return [control.position[0] + Math.cos(angle) * control.hotZone[0], control.position[1] + Math.sin(angle) * control.hotZone[1]];
+        });
+        this.overlayGroup.add(this.surfaceLine(rim, color, .5, true));
+      }
     }
     this.invalidate();
   }
@@ -448,6 +566,7 @@ export class TerrainView {
     if (!Number.isFinite(factor) || !this.ready || this.heightFactor === factor || (factor !== 1 && ['buildings', 'trees', 'props'].some(category => this.props.settings[category]))) return;
     const previousHeight = this.controls.target.y;
     this.heightFactor = factor;
+    this.shadowRevision = (this.shadowRevision || 0) + 1;
     this.detail.clear();
     const positions = this.mesh.geometry.attributes.position;
     for (let index = 0; index < this.samples.length; index++) positions.setY(index, this.surfacePoint(this.samples[index]).y);
@@ -490,9 +609,10 @@ export class TerrainView {
   }
 
   invalidate() {
-    if (!this.active || this.frame !== null || this.contextLost || document.hidden) return;
+    if (!this.ready || !this.active || this.frame !== null || this.contextLost || document.hidden) return;
     this.frame = requestAnimationFrame(timestamp => {
       this.frame = null;
+      if (!this.ready || !this.active || this.contextLost || document.hidden) return;
       const frameStart = performance.now();
       const navigationMoving = this.artillery.navigation.update(timestamp);
       const navigationEnd = performance.now();
@@ -508,20 +628,32 @@ export class TerrainView {
           if (this.camera.position.y < minimum) { this.camera.position.y = minimum; this.controls.update(); }
         }
       }
-      this.environment.update();
+      this.environment.update(timestamp);
       this.performance.update(timestamp);
       const collisionEnd = performance.now();
       if (['fly', 'walk'].includes(this.artilleryCameraMode)) this.artillery.navigation.syncTarget();
       this.camera.updateMatrixWorld();
-      this.detail.update(false, performance.now() + 2);
+      if (this.hasRenderedTerrain) this.detail.update(false, performance.now() + 2);
       const detailEnd = performance.now();
-      this.props.update(performance.now() + 3);
+      if (this.modelsStarted) this.props.update(performance.now() + 3);
       const propsEnd = performance.now();
+      this.performance.updateShadows(timestamp);
       const programsBefore = this.renderer.info.programs.length;
       const geometriesBefore = this.renderer.info.memory.geometries;
       this.renderer.render(this.scene, this.camera);
       const renderEnd = performance.now();
       const metadata = this.renderer.domElement.dataset;
+      if (this.ready && !this.hasRenderedTerrain) {
+        this.hasRenderedTerrain = true;
+        metadata.terrainFrame = 'ready';
+        this.callbacks.onFirstFrame?.();
+        const revision = this.revision;
+        this.enhancementTimer = setTimeout(() => {
+          if (revision === this.revision && this.active && !document.hidden) this.startTerrainEnhancements();
+        }, 0);
+      } else if (this.ready && !this.modelsStarted && this.hasRenderedTerrain && this.active && !document.hidden) {
+        this.startTerrainEnhancements();
+      }
       metadata.drawCalls = String(this.renderer.info.render.calls);
       metadata.triangles = String(this.renderer.info.render.triangles);
       metadata.shaderPrograms = String(this.renderer.info.programs.length);
@@ -542,7 +674,7 @@ export class TerrainView {
   }
 
   setArtilleryView(mode) {
-    if (this.ready) this.artillery.setCamera(mode);
+    if (this.ready || mode === 'orbit') this.artillery.setCamera(mode);
   }
 
   fitArtillery(points, trajectory) {

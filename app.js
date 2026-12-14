@@ -7,6 +7,8 @@
   const escape = value => String(value ?? '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
   const clamp = (value, minimum, maximum) => Math.max(minimum, Math.min(maximum, value));
   const storageKey = 'wardogs-local-atlas:v1';
+  const sidebarTabs = ['layers', 'saved', 'filters', 'room'];
+  const navigationKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
   const pinColors = ['#d5ed79', '#72b6e8', '#edc079'];
   const kinds = {
     towers: { name: '控制塔', icon: 'tower', color: '#d5ed79', description: '可争夺的控制塔。与当前控制战区是否相交，请以游戏内任务状态为准。' },
@@ -77,14 +79,17 @@
   settings.shadows = stored.settings?.shadows !== false;
   settings.collision = stored.settings?.collision !== false;
   settings.models = Object.fromEntries(['buildings', 'trees', 'props'].map(category => [category, stored.settings?.models?.[category] !== false]));
-  const startupDimension = location.protocol === 'file:' || stored.dimension === '2d' ? '2d' : '3d';
-  const state = { dimension: '2d', heightFactor: Number.isFinite(stored.heightFactor) ? clamp(stored.heightFactor, 1, 3) : 1, mapId: 'bakurani', layers: storedLayers, settings, pins: Array.isArray(stored.pins) ? stored.pins.filter(validPin).slice(0, 500) : [], bookmarks: new Set(Array.isArray(stored.bookmarks) ? stored.bookmarks.filter(validBookmark) : []), tab: 'layers', tool: null, drawing: [], drawingMode: 'measure', hover: null, selected: null, faction: Number.isInteger(stored.faction) && stored.faction >= 0 && stored.faction < 4 ? stored.faction : 0, control: 0, scale: 3.4, pan: [0, 0], width: viewport.clientWidth, height: viewport.clientHeight };
+  const startupDimension = location.protocol === 'file:' || stored.dimension !== '3d' || stored.dimensionExplicit !== true ? '2d' : '3d';
+  const state = { dimension: '2d', dimensionExplicit: stored.dimensionExplicit === true, heightFactor: Number.isFinite(stored.heightFactor) ? clamp(stored.heightFactor, 1, 3) : 1, mapId: 'bakurani', layers: storedLayers, settings, pins: Array.isArray(stored.pins) ? stored.pins.filter(validPin).slice(0, 500) : [], bookmarks: new Set(Array.isArray(stored.bookmarks) ? stored.bookmarks.filter(validBookmark) : []), tab: 'layers', tool: null, drawing: [], drawingMode: 'measure', hover: null, selected: null, faction: Number.isInteger(stored.faction) && stored.faction >= 0 && stored.faction < 4 ? stored.faction : 0, control: 0, scale: 3.4, pan: [0, 0], width: viewport.clientWidth, height: viewport.clientHeight };
   if (Object.values(settings.models).some(Boolean)) state.heightFactor = 1;
   let currentMap;
+  let mapRaster;
   let terrainView = null;
   let terrainModulePromise = null;
   let terrainRequest = 0;
   let pendingTerrainFocus = null;
+  let tourMode = 'orbit';
+  let tourApplied = false;
   let markerEntries = [];
   let renderQueued = false;
   let pendingPin = null;
@@ -103,14 +108,15 @@
 
   function persist() {
     try {
-      localStorage.setItem(storageKey, JSON.stringify({ version: 1, mapId: state.mapId, dimension: state.dimension, heightFactor: state.heightFactor, layers: state.layers, settings: state.settings, pins: state.pins, bookmarks: [...state.bookmarks], faction: state.faction, control: state.control }));
+      localStorage.setItem(storageKey, JSON.stringify({ version: 1, mapId: state.mapId, dimension: state.dimension, dimensionExplicit: state.dimensionExplicit, heightFactor: state.heightFactor, layers: state.layers, settings: state.settings, pins: state.pins, bookmarks: [...state.bookmarks], faction: state.faction, control: state.control }));
     } catch {
       notify('浏览器未允许保存记录，请导出备份以免丢失。');
     }
   }
 
-  function allPoints() {
-    return currentMap.points.concat(state.pins.filter(pin => pin.mapId === state.mapId).map(pin => ({ ...pin, kind: 'personal', label: false })));
+  function allPoints(mapId = state.mapId) {
+    const personal = state.pins.filter(pin => pin.mapId === mapId).map(pin => ({ ...pin, kind: 'personal', label: false }));
+    return maps[mapId].points.concat(personal);
   }
 
   function pointCoordinates(position) {
@@ -163,6 +169,10 @@
       scheduleRender();
       return;
     }
+    centerRaster(position, scale);
+  }
+
+  function centerRaster(position, scale) {
     state.scale = scale;
     state.pan = [state.width / 2 - position[0] * scale, state.height / 2 - position[1] * scale];
     clampPan();
@@ -200,12 +210,70 @@
     document.querySelector('[data-action="model-closeup"]').disabled = !enabled;
   }
 
+  function updateTourControls() {
+    const panel = element('map-tour');
+    const button = element('map-tour-button');
+    button.setAttribute('aria-expanded', String(!panel.hidden));
+    button.classList.toggle('active', tourMode !== 'orbit');
+    for (const option of panel.querySelectorAll('[data-tour-mode]')) {
+      const selected = state.dimension === '3d' && option.dataset.tourMode === tourMode;
+      option.setAttribute('aria-pressed', String(selected));
+    }
+    element('map-tour-status').hidden = tourMode === 'orbit' || tourApplied;
+  }
+
+  function closeTour() {
+    const panel = element('map-tour');
+    if (panel.hidden && tourMode === 'orbit') return;
+    if (tourApplied) terrainView?.setArtilleryView('orbit');
+    tourMode = 'orbit';
+    tourApplied = false;
+    delete viewport.dataset.tour;
+    panel.hidden = true;
+    updateTourControls();
+  }
+
+  function applyTourMode() {
+    if (tourMode !== 'orbit' && !tourApplied && terrainReady()) {
+      terrainView.setArtilleryView(tourMode);
+      tourApplied = true;
+      viewport.dataset.tour = tourMode;
+    }
+    updateTourControls();
+  }
+
+  function selectTourMode(mode) {
+    if (mode === 'orbit') {
+      closeTour();
+      setDimension('3d');
+      viewport.focus({ preventScroll: true });
+      return;
+    }
+    if (!['fly', 'walk'].includes(mode) || tourMode === mode) {
+      viewport.focus({ preventScroll: true });
+      return;
+    }
+    if (location.protocol === 'file:') { setDimension('3d'); return; }
+    setTool(null);
+    closeSidebar();
+    popup.hidden = true;
+    state.selected = null;
+    element('model-inspector').hidden = true;
+    element('settings-panel').hidden = true;
+    tourMode = mode;
+    tourApplied = false;
+    setDimension('3d');
+    applyTourMode();
+    viewport.focus({ preventScroll: true });
+  }
+
   function updateDimensionControls() {
     const threeDimensional = state.dimension === '3d';
     viewport.dataset.dimension = state.dimension;
     viewport.setAttribute('aria-label', threeDimensional ? '可交互真实三维地形，拖动旋转，右键或双指平移，滚轮缩放' : '可交互战术地图，拖动平移，滚轮缩放，方向键移动');
     element('terrain-view').hidden = !threeDimensional;
     element('terrain-tools').hidden = !threeDimensional;
+    updateTourControls();
     element('dimension-badge').textContent = threeDimensional ? '3D MAP' : '2D MAP';
     element('gesture-hint').textContent = threeDimensional ? '拖动旋转 · 右键平移 · 滚轮缩放' : '拖动平移 · 滚轮缩放';
     document.querySelectorAll('[data-dimension]').forEach(button => {
@@ -233,9 +301,27 @@
     }
   }
 
+  function finishTerrainLoad(fitActiveArtillery = true) {
+    terrainView.setHeightFactor(state.heightFactor);
+    terrainView.setSettings(state.settings);
+    if (pendingTerrainFocus) { terrainView.focus(pendingTerrainFocus, 100, true); pendingTerrainFocus = null; }
+    buildZones();
+    element('terrain-elevation').textContent = terrainView.descriptor.sampleMetres + ' m 全图高度' + (['bakurani', 'sabatulo'].includes(currentMap.id) ? ' · 2 m 近景流式细节' : ' · 真实起伏');
+    terrainView.resize();
+    if (artillery?.active) {
+      artillery.refresh();
+      if (fitActiveArtillery) fitArtillery(artillery.points.filter(Boolean), artillery.trajectory);
+    }
+    applyTourMode();
+    scheduleRender();
+    persist();
+  }
+
   async function loadTerrain(map) {
     const request = ++terrainRequest;
-    element('terrain-loading').hidden = false;
+    viewport.dataset.terrainFrame = terrainReady() && terrainView.hasRenderedTerrain ? 'ready' : 'waiting';
+    element('terrain-loading').hidden = viewport.dataset.terrainFrame === 'ready';
+    element('terrain-loading').querySelector('div').firstChild.textContent = '正在构建真实三维地形';
     try {
       if (!terrainView) {
         terrainModulePromise ||= import('./terrain-view.js');
@@ -293,26 +379,33 @@
             element('navigation-benchmark-result').dataset.report = JSON.stringify(report);
             notify('本机测量：' + report.fps + ' FPS · P95 ' + report.p95FrameMs + ' ms');
           },
+          onFirstFrame: () => {
+            if (state.dimension !== '3d' || !terrainReady()) return;
+            viewport.dataset.terrainFrame = 'ready';
+            element('terrain-loading').hidden = true;
+          },
+          onEnhancement: failed => { element('retry-terrain').hidden = !failed; },
           onHeightDetail: () => { if (artillery?.active) artillery.refresh(); },
           onArtilleryError: notify,
-          onContextLost: () => { element('terrain-loading').hidden = false; element('terrain-loading').querySelector('div').firstChild.textContent = '正在恢复三维图形'; notify('显卡上下文已丢失，正在自动恢复 3D 场景。'); },
-          onContextRestored: () => { element('terrain-loading').hidden = true; notify('3D 场景已恢复，地图位置与炮兵数据已保留。'); scheduleRender(); },
+          onContextLost: () => {
+            closeTour();
+            viewport.dataset.terrainFrame = 'waiting';
+            if (state.dimension === '3d') element('terrain-loading').hidden = false;
+            element('terrain-loading').querySelector('div').firstChild.textContent = '正在恢复三维图形';
+            notify('显卡上下文已丢失，正在自动恢复 3D 场景。');
+          },
+          onContextRestored: () => {
+            if (state.dimension !== '3d' || !terrainReady()) return;
+            finishTerrainLoad(false);
+            notify('3D 场景已恢复，地图位置与炮兵数据已保留。');
+          },
           onError: message => { setDimension('2d'); notify(message); }
         });
       }
       terrainView.setActive(true);
       if (!terrainReady() && !await terrainView.loadMap(map)) return;
       if (request !== terrainRequest || state.dimension !== '3d' || state.mapId !== map.id) return;
-      terrainView.setHeightFactor(state.heightFactor);
-      terrainView.setSettings(state.settings);
-      if (pendingTerrainFocus) { terrainView.focus(pendingTerrainFocus, 100, true); pendingTerrainFocus = null; }
-      buildZones();
-      element('terrain-elevation').textContent = terrainView.descriptor.sampleMetres + ' m 全图高度' + (currentMap.id === 'bakurani' ? ' · 2 m 近景流式细节' : ' · 真实起伏');
-      element('terrain-loading').hidden = true;
-      terrainView.resize();
-      if (artillery?.active) { artillery.refresh(); fitArtillery(artillery.points.filter(Boolean), artillery.trajectory); }
-      scheduleRender();
-      persist();
+      finishTerrainLoad();
     } catch (error) {
       if (request !== terrainRequest || state.dimension !== '3d') return;
       terrainModulePromise = null;
@@ -321,10 +414,13 @@
     }
   }
 
-  function setDimension(dimension) {
-    if (!['2d', '3d'].includes(dimension) || dimension === state.dimension) return;
+  function setDimension(dimension, rememberPreference = false) {
+    if (!['2d', '3d'].includes(dimension)) return;
     if (dimension === '3d' && location.protocol === 'file:') { notify('3D 需要本地服务。请双击「启动地图.cmd」后打开地图。'); return; }
+    if (rememberPreference) state.dimensionExplicit = true;
+    if (dimension === state.dimension) { if (rememberPreference) persist(); return; }
     const focus = state.dimension === '3d' && terrainReady() ? terrainView.metrics().target : [clamp((state.width / 2 - state.pan[0]) / state.scale, 0, 2048), clamp((state.height / 2 - state.pan[1]) / state.scale, 0, 2048)];
+    if (dimension === '2d') closeTour();
     state.dimension = dimension;
     state.hover = null;
     activePointer = null;
@@ -343,12 +439,14 @@
     const labelScale = terrainMetrics ? terrainMetrics.scale : state.scale;
     world.style.setProperty('--map-scale', state.scale);
     world.style.transform = 'translate(' + state.pan[0] + 'px,' + state.pan[1] + 'px) scale(' + state.scale + ')';
+    updateRasterDetail();
     const occupied = [];
     const entries = markerEntries;
     for (const entry of entries) {
       const point = entry.point;
       const [horizontal, vertical] = screenPosition(point.position);
-      let visible = (!workspace || workspace.visible(point)) && Boolean(state.layers[point.kind]) && horizontal > -120 && horizontal < state.width + 120 && vertical > -80 && vertical < state.height + 80;
+      const selected = point.id === state.selected?.id;
+      let visible = (selected || !workspace || workspace.visible(point)) && Boolean(state.layers[point.kind]) && horizontal > -120 && horizontal < state.width + 120 && vertical > -80 && vertical < state.height + 80;
       if (point.label) {
         const width = Math.min(205, point.name.length * 8 + 15);
         visible = visible && state.settings.labels && labelScale >= 1.2 && horizontal > width / 2 + 12 && horizontal < state.width - width / 2 - 12 && vertical > 58 && vertical < state.height - 90;
@@ -428,7 +526,11 @@
     const selectedControl = currentMap.control[state.control];
     if (selectedControl && state.layers.control) {
       const [horizontal, vertical] = selectedControl.position;
-      shapes.push('<circle class="control-circle" cx="' + horizontal + '" cy="' + vertical + '" r="' + selectedControl.radius + '" stroke="' + color + '" fill="' + color + '" fill-opacity=".075"/><text x="' + horizontal + '" y="' + (vertical - selectedControl.radius + 8) + '" text-anchor="middle" fill="' + color + '" font-family="Atlas,sans-serif" font-size="3.1" letter-spacing=".6">CONTROL ZONE / ' + escape(selectedControl.name) + '</text>');
+      const radiusY = selectedControl.radiusY || selectedControl.radius;
+      shapes.push('<ellipse class="control-circle" cx="' + horizontal + '" cy="' + vertical + '" rx="' + selectedControl.radius + '" ry="' + radiusY + '" stroke="' + color + '" fill="' + color + '" fill-opacity=".075"/><text x="' + horizontal + '" y="' + (vertical - radiusY + 8) + '" text-anchor="middle" fill="' + color + '" font-family="Atlas,sans-serif" font-size="3.1" letter-spacing=".6">' + escape(selectedControl.name) + '</text>');
+      if (selectedControl.hotZone?.every(value => value > 0)) {
+        shapes.push('<ellipse cx="' + horizontal + '" cy="' + vertical + '" rx="' + selectedControl.hotZone[0] + '" ry="' + selectedControl.hotZone[1] + '" stroke="' + color + '" fill="none" stroke-opacity=".55" stroke-dasharray="2 2"><title>热点尺寸预览</title></ellipse>');
+      }
     }
     element('zone-overlay').innerHTML = shapes.join('');
     if (state.dimension === '3d' && terrainReady()) {
@@ -483,11 +585,124 @@
     scheduleRender();
   }
 
+  function mapImageUrl(path) {
+    const version = window.WARDOGS_MAP_IMAGE_VERSIONS?.[path];
+    return version && location.protocol !== 'file:' ? path + '?v=' + version : path;
+  }
+
+  function loadRasterImage(url, priority, signal) {
+    const image = new Image();
+    const cancel = () => image.removeAttribute('src');
+    signal.addEventListener('abort', cancel, { once: true });
+    image.decoding = 'async';
+    image.fetchPriority = priority;
+    image.src = url;
+    return image.decode().then(() => image).finally(() => signal.removeEventListener('abort', cancel));
+  }
+
+  function showRasterImage(image, id, map, detail = false) {
+    image.id = id;
+    image.className = detail ? 'map-texture map-detail' : 'map-texture';
+    image.alt = detail ? '' : map.name + ' 真实游戏卫星底图';
+    image.draggable = false;
+    if (detail) {
+      image.style.left = map.detail.x + 'px';
+      image.style.top = map.detail.y + 'px';
+      image.style.width = image.style.height = (map.detail.size || 512) + 'px';
+    }
+    element(id).replaceWith(image);
+  }
+
+  function resetMapRaster(map) {
+    mapRaster?.controller.abort();
+    const raster = { map, controller: new AbortController(), base: 'idle', detail: 'idle', preview: 'loading' };
+    mapRaster = raster;
+    viewport.dataset.raster = 'loading';
+    viewport.dataset.rasterDetail = 'idle';
+    element('map-loading').hidden = false;
+    element('map-error').hidden = true;
+    element('map-image').removeAttribute('src');
+    element('map-detail-image').removeAttribute('src');
+    element('map-detail-image').hidden = true;
+
+    const preview = map.preview || map.image;
+    const previewReady = loadRasterImage(preview, 'high', raster.controller.signal);
+    for (const identifier of ['minimap-image', 'map-card-image']) element(identifier).src = preview;
+    previewReady.then(image => {
+      if (mapRaster !== raster) return;
+      raster.preview = 'ready';
+      if (raster.base !== 'ready') {
+        showRasterImage(image, 'map-image', map);
+        viewport.dataset.raster = 'preview';
+      }
+      element('map-loading').hidden = true;
+      // Let the preview paint before starting the larger requests.
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (mapRaster !== raster) return;
+        raster.previewPainted = true;
+        updateRasterDetail();
+      }));
+    }, () => {
+      if (mapRaster !== raster) return;
+      raster.preview = 'error';
+      loadRasterBase(raster);
+    });
+  }
+
+  function loadRasterBase(raster) {
+    if (raster.base !== 'idle') return;
+    raster.base = 'loading';
+    loadRasterImage(raster.map.image, raster.preview === 'error' ? 'high' : 'auto', raster.controller.signal).then(image => {
+      if (mapRaster !== raster) return;
+      raster.base = 'ready';
+      showRasterImage(image, 'map-image', raster.map);
+      viewport.dataset.raster = 'full';
+      element('map-loading').hidden = true;
+      updateRasterDetail();
+    }, () => {
+      if (mapRaster !== raster) return;
+      raster.base = 'error';
+      element('map-loading').hidden = true;
+      if (raster.preview === 'error') {
+        viewport.dataset.raster = 'error';
+        element('map-error').hidden = false;
+      }
+      updateRasterDetail();
+    });
+  }
+
+  function updateRasterDetail() {
+    const raster = mapRaster;
+    if (!raster || state.dimension !== '2d' || (!raster.previewPainted && raster.preview !== 'error')) return;
+    loadRasterBase(raster);
+    const hasBasemap = raster.preview === 'ready' || raster.base === 'ready';
+    if (!hasBasemap || raster.detail !== 'idle' || state.scale < 2 || !state.width || !state.height) return;
+    const { x, y, size = 512 } = raster.map.detail;
+    const left = state.pan[0] + x * state.scale;
+    const top = state.pan[1] + y * state.scale;
+    const side = size * state.scale;
+    if (left >= state.width || top >= state.height || left + side <= 0 || top + side <= 0) return;
+    raster.detail = 'loading';
+    viewport.dataset.rasterDetail = 'loading';
+    loadRasterImage(raster.map.detailImage, 'high', raster.controller.signal).then(image => {
+      if (mapRaster !== raster) return;
+      raster.detail = 'ready';
+      showRasterImage(image, 'map-detail-image', raster.map, true);
+      viewport.dataset.rasterDetail = 'ready';
+    }, () => {
+      if (mapRaster !== raster) return;
+      raster.detail = 'error';
+      viewport.dataset.rasterDetail = 'error';
+    });
+  }
+
   function switchMap(mapId, preserveSidebar = false) {
     if (!Object.hasOwn(maps, mapId)) return;
     const keepArtillery = state.tool === 'artillery';
+    closeTour();
     state.mapId = mapId;
-    currentMap = maps[mapId];
+    const map = maps[mapId];
+    currentMap = { ...map, image: mapImageUrl(map.image), detailImage: mapImageUrl(map.detailImage), preview: mapImageUrl(map.preview || map.image) };
     state.selected = null;
     state.control = 0;
     popup.hidden = true;
@@ -495,36 +710,31 @@
     element('benchmark-button').disabled = false;
     element('benchmark-button').textContent = '测量 10 秒';
     setTool(null);
-    element('map-loading').hidden = false;
-    element('map-error').hidden = true;
-    const mapImage = element('map-image');
-    mapImage.onload = () => { element('map-loading').hidden = true; };
-    mapImage.onerror = () => { element('map-loading').hidden = true; element('map-error').hidden = false; };
-    mapImage.src = currentMap.image;
-    mapImage.alt = currentMap.name + ' 真实游戏卫星底图';
-    if (mapImage.complete && mapImage.naturalWidth) element('map-loading').hidden = true;
-    const detailImage = element('map-detail-image');
-    detailImage.src = currentMap.detailImage;
-    detailImage.style.left = currentMap.detail.x + 'px';
-    detailImage.style.top = currentMap.detail.y + 'px';
-    element('minimap-image').src = currentMap.image;
-    element('map-card-image').src = currentMap.detailImage;
+    resetMapRaster(currentMap);
     element('map-card-name').textContent = currentMap.name.toUpperCase();
     element('map-card-region').textContent = currentMap.zh + ' · ' + currentMap.region.split(' · ')[0];
-    document.querySelector('.map-card-kicker > span').textContent = '0' + (Object.keys(maps).indexOf(mapId) + 1) + ' / 03';
-    element('breadcrumb-name').textContent = currentMap.name;
-    element('map-title').innerHTML = escape(currentMap.zh) + '<span class="map-title-en">' + escape(currentMap.name.toUpperCase()) + '</span>';
+    document.querySelector('.map-card-kicker > span').textContent = String(Object.keys(maps).indexOf(mapId) + 1).padStart(2, '0') + ' / ' + String(Object.keys(maps).length).padStart(2, '0');
+    element('map-title-zh').textContent = currentMap.zh;
+    element('map-title').querySelector('.map-title-en').textContent = currentMap.name.toUpperCase();
+    document.querySelector('.heading-map-picker').setAttribute('aria-label', '切换战场，当前为' + currentMap.zh);
     element('status-map-name').textContent = currentMap.name.toUpperCase();
+    document.querySelectorAll('[data-field-entry]').forEach(link => {
+      link.href = 'field-guide.html?map=' + encodeURIComponent(mapId);
+    });
+    const scope = document.querySelector('.terrain-scope');
+    scope.textContent = '真实 LOD0 / 1 / 2 · 近景原始采样 · 远景建筑';
     element('point-total').textContent = currentMap.points.length + ' 个地图地点';
     document.title = 'WARDOGS · ' + currentMap.name + ' 战术地图';
-    element('control-select').innerHTML = currentMap.control.map((control, index) => '<option value="' + index + '">' + escape(control.name) + '</option>').join('');
+    element('control-select').innerHTML = currentMap.control.map((control, index) => '<option value="' + index + '">' + escape(control.name + (control.weight === 0 ? '（权重 0）' : '')) + '</option>').join('');
     element('control-select').hidden = !currentMap.control.length;
+    const controlBuild = currentMap.control.find(control => control.sourceBuild)?.sourceBuild;
+    element('control-select').title = '战区预览' + (controlBuild ? ' · 数据版本 ' + controlBuild : '');
     buildLayers();
     buildMarkers();
     buildZones();
     buildSaved();
     searchPoints();
-    centerOn(currentMap.center, state.width < 650 ? 2.7 : 3.4);
+    centerRaster(currentMap.center, state.width < 650 ? 2.7 : 3.4);
     if (state.dimension === '3d') { pendingTerrainFocus = [...currentMap.center]; loadTerrain(currentMap); }
     element('coordinates').textContent = coordinatesText(currentMap.center);
     if (!preserveSidebar) closeSidebar();
@@ -537,10 +747,13 @@
     state.tab = tab;
     element('search').value = '';
     searchPoints();
-    for (const name of ['layers', 'saved']) {
-      element(name + '-tab').classList.toggle('active', tab === name);
-      element(name + '-tab').setAttribute('aria-selected', String(tab === name));
+    for (const name of sidebarTabs) {
+      const button = element(name + '-tab');
+      button.classList.toggle('active', tab === name);
+      button.setAttribute('aria-selected', String(tab === name));
+      button.tabIndex = tab === name ? 0 : -1;
     }
+    element('sidebar-scroll').scrollTop = 0;
     document.querySelectorAll('.nav-link[data-action],.rail-button[data-action="map"],.rail-button[data-action="saved"]').forEach(button => button.classList.toggle('active', button.dataset.action === (tab === 'saved' ? 'saved' : 'map')));
     if (tab === 'saved') buildSaved();
   }
@@ -548,11 +761,11 @@
   function closeSidebar() {
     document.body.classList.remove('sidebar-open');
     element('sidebar-backdrop').hidden = true;
-    element('sidebar').inert = matchMedia('(max-width:900px)').matches;
+    element('sidebar').inert = matchMedia('(max-width:900px)').matches || document.body.classList.contains('map-expanded');
   }
 
   function openSidebar() {
-    if (!matchMedia('(max-width:900px)').matches) return;
+    if (!matchMedia('(max-width:900px)').matches && !document.body.classList.contains('map-expanded')) return;
     document.body.classList.add('sidebar-open');
     element('sidebar-backdrop').hidden = false;
     element('sidebar').inert = false;
@@ -560,16 +773,31 @@
 
   function searchPoints() {
     const query = element('search').value.trim().toLocaleLowerCase();
-    element('search-results').hidden = !query;
-    element('layers-panel').hidden = Boolean(query) || state.tab !== 'layers';
-    element('saved-panel').hidden = Boolean(query) || state.tab !== 'saved';
-    if (!query) { element('search-results').replaceChildren(); return; }
+    const results = element('search-results');
+    results.hidden = !query;
+    for (const tab of sidebarTabs) element(tab + '-panel').hidden = Boolean(query) || state.tab !== tab;
+    if (!query) { results.replaceChildren(); return; }
+
     const words = query.split(/\s+/);
-    const rank = point => { const name = point.name.toLocaleLowerCase(); return name === query ? 0 : name.startsWith(query) ? 1 : name.includes(query) ? 2 : 3; };
-    const matches = allPoints().filter(point => words.every(word => (point.name + ' ' + kinds[point.kind].name + ' ' + (point.note || '')).toLocaleLowerCase().includes(word))).sort((first, second) => rank(first) - rank(second));
-    const heading = '<div class="results-title"><span>搜索结果</span><span>' + matches.length + ' 个地点</span></div>';
-    const markup = matches.slice(0, 50).map(point => '<button class="search-item" data-locate="' + escape(point.id) + '" style="--item-color:' + (point.color || kinds[point.kind].color) + '">' + icon(kinds[point.kind].icon) + '<span><strong>' + escape(point.name) + '</strong><small>' + kinds[point.kind].name + '</small></span>' + icon('arrow') + '</button>').join('');
-    element('search-results').innerHTML = heading + (markup || '<div class="empty-state">' + icon('search') + '<h3>没有找到这个地点</h3><p>试试 Tower、Factory，或搜索图层名称。<br>目前只搜索当前战场。</p></div>') + (matches.length > 50 ? '<p class="dialog-intro">仅显示前 50 个结果，请添加关键词缩小范围。</p>' : '');
+    const matches = [];
+    for (const map of Object.values(maps)) {
+      for (const point of allPoints(map.id)) {
+        const kind = kinds[point.kind];
+        const name = point.name.toLocaleLowerCase();
+        const haystack = [name, kind.name, point.kind.replaceAll('-', ' '), point.note, point.faction, map.name, map.zh].join(' ').toLocaleLowerCase();
+        if (!words.every(word => haystack.includes(word))) continue;
+        const rank = name === query ? 0 : name.startsWith(query) ? 1 : name.includes(query) ? 2 : 3;
+        matches.push({ point, map, kind, rank });
+      }
+    }
+    matches.sort((first, second) => first.rank - second.rank || Number(second.map.id === state.mapId) - Number(first.map.id === state.mapId));
+    const heading = '<div class="results-title"><span>全部战场</span><span>' + matches.length + ' 个地点</span></div>';
+    const markup = matches.slice(0, 50).map(({ point, map, kind }) =>
+      '<button class="search-item" data-locate="' + escape(point.id) + '" data-map-id="' + escape(map.id) + '" style="--item-color:' + (point.color || kind.color) + '">' +
+      icon(kind.icon) + '<span><strong>' + escape(point.name) + '</strong><small>' + escape(map.zh + ' · ' + kind.name) + '</small></span>' + icon('arrow') + '</button>'
+    ).join('');
+    const empty = '<div class="empty-state">' + icon('search') + '<h3>没有找到这个地点</h3><p>可用英文地名、中文地图名或图层名称搜索。</p></div>';
+    results.innerHTML = heading + (markup || empty) + (matches.length > 50 ? '<p class="dialog-intro">仅显示前 50 个结果，可添加地图名缩小范围。</p>' : '');
   }
 
   function savedEntries() {
@@ -588,9 +816,11 @@
   }
 
   function locatePoint(pointId, mapId = state.mapId) {
+    if (!Object.hasOwn(maps, mapId)) return false;
+    const point = allPoints(mapId).find(candidate => candidate.id === pointId);
+    if (!point) return false;
+    closeTour();
     if (mapId !== state.mapId) switchMap(mapId, true);
-    const point = allPoints().find(candidate => candidate.id === pointId);
-    if (!point) return;
     state.layers[point.kind] = true;
     if (point.label) state.settings.labels = true;
     buildLayers();
@@ -599,6 +829,7 @@
     showPopup(point);
     closeSidebar();
     persist();
+    return true;
   }
 
   function showPopup(point) {
@@ -618,9 +849,31 @@
     if (workspace && !personal) {
       const actions = document.createElement('div'); actions.className = 'popup-actions';
       const found = document.createElement('button'); found.className = 'secondary-button'; found.dataset.action = 'toggle-found'; found.textContent = workspace.isFound(point) ? '✓ 已找到 · 取消' : '✓ 标为已找到';
-      const hidden = document.createElement('button'); hidden.className = 'text-button'; hidden.dataset.action = 'hide-point'; hidden.textContent = '隐藏此地点';
+      const hidden = document.createElement('button');
+      hidden.className = 'text-button';
+      hidden.dataset.action = 'hide-point';
+      hidden.textContent = workspace.isHidden(point) ? '恢复显示' : '隐藏此地点';
       actions.append(found, hidden); popup.append(actions);
     }
+    const projectLinks = document.createElement('div');
+    projectLinks.className = 'popup-feature-links';
+    if (point.kind === 'vendor') {
+      const catalog = document.createElement('a');
+      catalog.href = 'field-guide.html?' + new URLSearchParams({ view: 'codex', map: state.mapId });
+      catalog.textContent = '装备图鉴';
+      const route = document.createElement('button');
+      route.className = 'text-button'; route.dataset.action = 'route-from'; route.textContent = '从此处规划路线';
+      projectLinks.append(catalog, route);
+    }
+    const base = document.createElement('a');
+    base.href = 'field-guide.html?' + new URLSearchParams({ view: 'base', map: state.mapId, x: point.position[0].toFixed(3), y: point.position[1].toFixed(3) });
+    base.textContent = '以此为基地锚点';
+    const share = document.createElement('button');
+    share.className = 'text-button point-share-button';
+    share.dataset.action = 'share-point';
+    share.textContent = personal ? '复制坐标链接' : '复制地点链接';
+    projectLinks.append(base, share);
+    popup.append(projectLinks);
     if (state.dimension === '3d' && terrainReady()) popup.querySelector('.popup-coordinates').insertAdjacentHTML('afterend', '<p class="popup-height">地面高程 ' + terrainView.heightAt(point.position).toFixed(1) + ' m · 游戏高度</p>');
     popup.hidden = false;
     scheduleRender();
@@ -645,6 +898,7 @@
   function setTool(tool) {
     if (tool !== 'artillery') artilleryRequest++;
     const changed = state.tool !== tool;
+    if (tool) closeTour();
     state.tool = tool;
     if (changed) { try { history.replaceState(null, '', '#map=' + state.mapId + (tool === 'artillery' ? '&tool=artillery' : '')); } catch {} }
     if (tool !== 'artillery') artillery?.close();
@@ -749,13 +1003,13 @@
 
   function exportData() {
     artillery?.persist();
-    const data = { version: workspace ? 3 : 1, exportedAt: new Date().toISOString(), pins: state.pins, bookmarks: [...state.bookmarks], workspace: workspace?.snapshot(), artilleryByMap: workspace?.artilleryBackup(), layers: state.layers, settings: state.settings, viewState: { mapId: state.mapId, dimension: state.dimension, heightFactor: state.heightFactor, faction: state.faction, control: state.control } };
+    const data = { version: workspace ? 3 : 1, exportedAt: new Date().toISOString(), pins: state.pins, bookmarks: [...state.bookmarks], workspace: workspace?.snapshot(), artilleryByMap: workspace?.artilleryBackup(), fieldGuide: workspaceModule?.fieldSnapshot(), layers: state.layers, settings: state.settings, viewState: { mapId: state.mapId, dimension: state.dimension, heightFactor: state.heightFactor, faction: state.faction, control: state.control } };
     const content = JSON.stringify(data, null, 2);
     if (backupUrl) URL.revokeObjectURL(backupUrl);
     const url = URL.createObjectURL(new Blob([content], { type: 'application/json;charset=utf-8' }));
     backupUrl = url;
     element('backup-json').value = content;
-    element('backup-summary').textContent = data.pins.length + ' 个个人标记 · ' + data.bookmarks.length + ' 个收藏 · ' + (data.workspace?.shapes.length || 0) + ' 条绘图 · ' + Object.keys(data.artilleryByMap || {}).length + ' 张地图的炮兵记录。包含地点状态、筛选及显示偏好。';
+    element('backup-summary').textContent = data.pins.length + ' 个个人标记 · ' + data.bookmarks.length + ' 个收藏 · ' + (data.workspace?.shapes.length || 0) + ' 条绘图 · ' + Object.keys(data.artilleryByMap || {}).length + ' 张地图的炮兵记录 · ' + (data.fieldGuide?.plans.length || 0) + ' 个手册方案。包含地点状态、筛选、显示偏好及职业进度。';
     element('backup-download').href = url;
     element('backup-download').download = 'wardogs-atlas-backup-' + new Date().toISOString().slice(0, 10) + '.json';
     const link = document.createElement('a');
@@ -777,6 +1031,7 @@
       if (!data || ![1, 3].includes(data.version) || !Array.isArray(data.pins) || !Array.isArray(data.bookmarks) || data.pins.length > 500 || data.bookmarks.length > 2000) throw new Error('请选择此地图工具导出的有效 JSON 备份。');
       if (!data.pins.every(validPin) || !data.bookmarks.every(validBookmark)) throw new Error('备份包含无效地图、坐标或标记，请检查文件。');
       if (data.version === 3 && (!workspace || !workspace.validate(data.workspace) || !workspace.validArtilleryBackup(data.artilleryByMap) || !workspaceModule.validBackupPreferences(data))) throw new Error('备份的绘图或炮兵数据无效。');
+      const mergedField = data.version === 3 && data.fieldGuide !== undefined ? workspaceModule.prepareFieldImport(data.fieldGuide) : null;
       const merged = new Map(state.pins.map(pin => [pin.id, pin]));
       for (const pin of data.pins) if (!merged.has(pin.id)) merged.set(pin.id, { id: pin.id, mapId: pin.mapId, name: pin.name, note: pin.note || '', position: [...pin.position], color: pin.color, createdAt: pin.createdAt });
       if (merged.size > 500) throw new Error('合并后超过 500 个标记，无法导入。');
@@ -804,6 +1059,7 @@
         state.settings.areaLayers = Object.fromEntries(Object.keys(defaultLayers).map(kind => [kind, data.settings?.areaLayers?.[kind] !== false]));
         updateSettings(); buildZones(); workspace.tools.refreshStatus();
       }
+      if (mergedField) workspaceModule.saveFieldImport(mergedField);
       state.pins = [...merged.values()];
       state.bookmarks = mergedBookmarks;
       buildMarkers();
@@ -817,19 +1073,68 @@
   }
 
   function chooseMap() {
-    element('map-options').innerHTML = Object.values(maps).map((map, index) => '<button class="map-option' + (map.id === state.mapId ? ' selected' : '') + '" data-choose-map="' + map.id + '"><img src="' + map.detailImage + '" alt="' + escape(map.name) + ' 地图预览"><span class="map-option-content"><span class="map-option-kicker">BATTLEGROUND / 0' + (index + 1) + (map.id === state.mapId ? icon('check') : '') + '</span><strong>' + escape(map.name.toUpperCase()) + '</strong><small>' + escape(map.zh + ' · ' + map.region.split(' · ')[0]) + '</small><span class="map-option-description">' + escape(map.description) + '</span><span class="map-option-bottom">' + map.points.length + ' 个真实地点' + icon('arrow') + '</span></span></button>').join('');
+    element('map-options').innerHTML = Object.values(maps).map(map => {
+      const current = map.id === state.mapId;
+      return '<button class="map-option' + (current ? ' selected' : '') + '" data-choose-map="' + escape(map.id) + '" aria-current="' + current + '">' +
+        '<img src="' + escape(mapImageUrl(map.preview || map.image)) + '" loading="lazy" decoding="async" alt="">' +
+        '<span class="map-option-content"><strong>' + escape(map.zh) + '</strong><small>' + escape(map.name) + '</small>' +
+        '<span class="map-option-bottom">' + (current ? '当前战场' : map.points.length + ' 个地点') + icon(current ? 'check' : 'arrow') + '</span></span></button>';
+    }).join('');
     element('map-dialog').showModal();
   }
+
+  async function copyPointLink(point) {
+    const hash = new URLSearchParams({ map: state.mapId });
+    if (point.kind === 'personal') {
+      hash.set('x', point.position[0].toFixed(3));
+      hash.set('y', point.position[1].toFixed(3));
+    } else hash.set('poi', point.id);
+    const url = new URL(location.href);
+    url.hash = hash.toString();
+    try {
+      await navigator.clipboard.writeText(url.href);
+      notify(point.kind === 'personal' ? '地图坐标链接已复制。' : '地点链接已复制。');
+    } catch {
+      const dialog = element('point-link-dialog');
+      const input = element('point-link-value');
+      input.value = url.href;
+      if (!dialog.open) dialog.showModal();
+      input.focus();
+      input.select();
+    }
+  }
   async function runAction(action) {
-    if (action === 'map' || action === 'layers') { setTab('layers'); setTool(null); openSidebar(); }
-    else if (action === 'saved') { setTool(null); setTab('saved'); openSidebar(); }
+    if (action === 'map' || sidebarTabs.includes(action)) {
+      if ((action === 'filters' || action === 'room') && !workspace) return;
+      closeTour();
+      setTool(null);
+      const tab = action === 'map' ? 'layers' : action;
+      setTab(tab);
+      openSidebar();
+      element(tab + '-tab').focus({ preventScroll: true });
+    }
+    else if (action === 'search') {
+      closeTour();
+      if (state.tool === 'artillery') setTool(null);
+      openSidebar();
+      element('sidebar-scroll').scrollTop = 0;
+      element('search').focus({ preventScroll: true });
+    }
+    else if (action === 'tour') {
+      if (tourMode !== 'orbit' || !element('map-tour').hidden) closeTour();
+      else {
+        element('map-tour').hidden = false;
+        updateTourControls();
+      }
+    }
     else if (action === 'choose-map') chooseMap();
     else if (action === 'help') element('help-dialog').showModal();
     else if (action === 'sidebar') document.body.classList.contains('sidebar-open') ? closeSidebar() : openSidebar();
     else if (action === 'zoom-in') zoom(1.25);
     else if (action === 'zoom-out') zoom(.8);
-    else if (action === 'reset-view') { if (state.dimension === '3d' && terrainReady()) terrainView.focus(currentMap.center, 100, true); else centerOn(currentMap.center, state.width < 650 ? 2.7 : 3.4); }
+    else if (action === 'reset-view') { closeTour(); if (state.dimension === '3d' && terrainReady()) terrainView.focus(currentMap.center, 100, true); else centerOn(currentMap.center, state.width < 650 ? 2.7 : 3.4); }
     else if (action === 'overview') { state.selected = null; popup.hidden = true; if (state.dimension === '3d' && terrainReady()) terrainView.overview(); else centerOn([1024, 1024], Math.min(state.width, state.height) / 2048 * .94); }
+    else if (action === 'retry-terrain') { if (terrainReady()) terrainView.startTerrainEnhancements(); }
     else if (action === 'top-view') { if (terrainReady()) terrainView.topView(); }
     else if (action === 'model-closeup') { if (terrainReady()) terrainView.focus(terrainView.props.showcase(), 45, true); }
     else if (action === 'clear-inspection') { terrainView.performance.selection.visible = false; terrainView.invalidate(); inspectedModel = null; element('model-inspector').hidden = true; scheduleRender(); }
@@ -841,6 +1146,7 @@
     }
     else if (action === 'artillery' || action === 'artillery-origin' || action === 'artillery-target') {
       if (location.protocol === 'file:') { notify('炮兵工具请通过启动地图脚本打开。'); return; }
+      closeTour();
       const request = ++artilleryRequest;
       if (!artillery) {
         try {
@@ -890,8 +1196,20 @@
       persist();
     }
     else if (action === 'toggle-found' && state.selected && workspace) { const selected = state.selected; workspace.toggleFound(selected); workspace.tools.refreshStatus(); if (workspace.visible(selected)) showPopup(selected); else { state.selected = null; popup.hidden = true; } }
-    else if (action === 'hide-point' && state.selected && workspace) { workspace.toggle('hidden', state.selected); state.selected = null; popup.hidden = true; workspace.tools.refreshStatus(); }
+    else if (action === 'hide-point' && state.selected && workspace) {
+      const point = state.selected;
+      const restoring = workspace.isHidden(point);
+      workspace.toggle('hidden', point);
+      workspace.tools.refreshStatus();
+      if (restoring) showPopup(point);
+      else {
+        state.selected = null;
+        popup.hidden = true;
+        scheduleRender();
+      }
+    }
     else if (action === 'measure-from' && state.selected) { const position = [...state.selected.position]; setTool('measure'); addDrawingPoint(position); }
+    else if (action === 'route-from' && state.selected) { const position = [...state.selected.position]; setTool('route'); addDrawingPoint(position); }
     else if (action === 'edit-pin' && state.selected) openPinDialog(state.selected.position, state.selected);
     else if (action === 'delete-pin' && state.selected?.kind === 'personal') {
       state.pins = state.pins.filter(pin => pin.id !== state.selected.id);
@@ -918,6 +1236,7 @@
       }
     }
     else if (action === 'import') element('import-file').click();
+    else if (action === 'share-point' && state.selected) await copyPointLink(state.selected);
     else if (action === 'copy-coordinates' && state.selected) {
       const text = currentMap.name + ' · ' + state.selected.name + ' · ' + coordinatesText(state.selected.position);
       try { await navigator.clipboard.writeText(text); notify('游戏坐标已复制。'); }
@@ -939,9 +1258,16 @@
     const target = event.target.closest('button');
     if (!target) return;
     if (target.hasAttribute('data-close-dialog')) target.closest('dialog').close();
-    else if (target.dataset.dimension) setDimension(target.dataset.dimension);
-    else if (target.dataset.chooseMap) { element('map-dialog').close(); element('search').value = ''; switchMap(target.dataset.chooseMap); }
-    else if (target.dataset.locate) locatePoint(target.dataset.locate, target.dataset.mapId || state.mapId);
+    else if (target.dataset.dimension) setDimension(target.dataset.dimension, true);
+    else if (target.dataset.chooseMap) {
+      element('map-dialog').close();
+      if (target.dataset.chooseMap !== state.mapId) {
+        element('search').value = '';
+        switchMap(target.dataset.chooseMap);
+      }
+    }
+    else if (target.dataset.tourMode) selectTourMode(target.dataset.tourMode);
+    else if (target.dataset.locate) selectLocationResult(target);
     else if (target.dataset.point) { const point = allPoints().find(candidate => candidate.id === target.dataset.point); if (point) showPopup(point); }
     else if (target.dataset.action) runAction(target.dataset.action);
   });
@@ -955,10 +1281,28 @@
     }
   });
 
-  element('search').addEventListener('input', searchPoints);
+  function selectLocationResult(result) {
+    if (!result || !locatePoint(result.dataset.locate, result.dataset.mapId || state.mapId)) return;
+    if (popup.hidden) viewport.focus({ preventScroll: true });
+    else popup.querySelector('[data-action="close-popup"]').focus({ preventScroll: true });
+  }
+
+  element('search').addEventListener('input', () => {
+    element('sidebar-scroll').scrollTop = 0;
+    searchPoints();
+  });
   element('search').addEventListener('keydown', event => {
-    if (event.key === 'Escape') { event.preventDefault(); element('search').value = ''; searchPoints(); element('search').blur(); }
-    if (event.key === 'Enter') { event.preventDefault(); const firstResult = element('search-results').querySelector('[data-locate]'); if (firstResult) locatePoint(firstResult.dataset.locate); }
+    if (event.isComposing) return;
+    if (event.key === 'Escape') { event.preventDefault(); element('search').value = ''; searchPoints(); }
+    if (event.key === 'Enter') { event.preventDefault(); selectLocationResult(element('search-results').querySelector('[data-locate]')); }
+  });
+  document.querySelector('.sidebar-tabs').addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    const active = sidebarTabs.filter(tab => !element(tab + '-tab').hidden);
+    const index = active.indexOf(state.tab);
+    const next = { ArrowLeft: (index + active.length - 1) % active.length, ArrowRight: (index + 1) % active.length, Home: 0, End: active.length - 1 };
+    event.preventDefault();
+    runAction(active[next[event.key]]);
   });
   element('pin-form').addEventListener('submit', savePin);
   element('pin-name').addEventListener('input', () => element('pin-name').setCustomValidity(''));
@@ -1099,8 +1443,17 @@
 
   document.addEventListener('keydown', event => {
     if (event.target.closest('input,textarea,select') || document.querySelector('dialog[open]')) return;
+    if (event.key === 'Escape' && !element('map-tour').hidden) {
+      closeTour();
+      element('map-tour-button').focus({ preventScroll: true });
+      return;
+    }
     if (event.key === 'Escape' && artillery?.active && artillery.cameraMode !== 'orbit') { artillery.setView('orbit'); return; }
-    if (artillery?.active && ['fly', 'walk'].includes(artillery.cameraMode) && ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) { event.preventDefault(); return; }
+    const navigating = tourMode !== 'orbit' || artillery?.active && ['fly', 'walk'].includes(artillery.cameraMode);
+    if (navigating && navigationKeys.has(event.code)) {
+      if (!event.target.closest('button,a,summary')) event.preventDefault();
+      return;
+    }
     if (event.key === 'Escape') {
       closeSidebar(); element('settings-panel').hidden = true; state.selected = null; popup.hidden = true; clearDrawing(); setTool(null); document.body.classList.remove('map-expanded');
       return;
@@ -1108,7 +1461,7 @@
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z' && state.tool) { event.preventDefault(); state.drawing.pop(); scheduleRender(); return; }
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     const actions = { m: 'measure', r: 'route', p: 'pin', g: 'grid', f: 'fullscreen', '0': 'reset-view', '?': 'help', '+': 'zoom-in', '=': 'zoom-in', '-': 'zoom-out' };
-    if (event.key === '/') { event.preventDefault(); if (state.tool === 'artillery') setTool(null); openSidebar(); element('search').focus(); }
+    if (event.key === '/') { event.preventDefault(); runAction('search'); }
     else if (actions[event.key.toLowerCase()]) { event.preventDefault(); runAction(actions[event.key.toLowerCase()]); }
     else if (document.activeElement === viewport && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
       event.preventDefault();
@@ -1121,7 +1474,12 @@
     }
   });
 
-  document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) document.body.classList.remove('map-expanded'); });
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement) {
+      document.body.classList.remove('map-expanded');
+      closeSidebar();
+    }
+  });
   const resizeObserver = new ResizeObserver(() => {
     const width = viewport.clientWidth;
     const height = viewport.clientHeight;
@@ -1131,7 +1489,7 @@
     state.height = height;
     terrainView?.resize();
     clampPan();
-    if (!matchMedia('(max-width:900px)').matches) closeSidebar();
+    if (!matchMedia('(max-width:900px)').matches && !document.body.classList.contains('map-expanded')) closeSidebar();
     else element('sidebar').inert = !document.body.classList.contains('sidebar-open');
     scheduleRender();
   });
@@ -1169,12 +1527,57 @@
     if (mergedShapes) { workspace.record.shapes = [...mergedShapes.values()]; workspace.drawing.resetHistory(); workspace.save(false); }
     if (record.dimension === '3d') setDimension('3d'); else if (record.dimension === '2d') setDimension('2d');
     buildLayers(); buildMarkers(); buildZones(); updateSettings(); persist(); workspace?.tools.refreshStatus();
+    if (record.route?.length) {
+      state.drawingMode = 'route';
+      state.drawing = record.route.map(point => [...point]);
+      state.hover = null;
+      setTool(null);
+      const bounds = [0, 1].map(axis => record.route.map(point => point[axis]));
+      const center = bounds.map(axis => (Math.max(...axis) + Math.min(...axis)) / 2);
+      const spread = bounds.map(axis => Math.max(40, Math.max(...axis) - Math.min(...axis)));
+      centerOn(center, Math.min(3.4, .78 * Math.min(state.width / spread[0], state.height / spread[1])));
+      scheduleRender();
+    }
     if (record.artillery) { const opened = await runAction('artillery'); if (!opened || request !== sharedRequest || state.mapId !== record.map) return false; artillery.applyState(record.artillery); fitArtillery(artillery.points.filter(Boolean), artillery.trajectory); }
     return true;
   }
+  function applyLocation(hash) {
+    const mapId = hash.get('map');
+    if (Object.hasOwn(maps, mapId) && mapId !== state.mapId) switchMap(mapId);
+    let located = false;
+    if (hash.has('poi')) {
+      setTool(null);
+      located = locatePoint(hash.get('poi'), mapId || state.mapId);
+    } else if (hash.get('x')?.trim() && hash.get('y')?.trim()) {
+      const position = ['x', 'y'].map(axis => Number(hash.get(axis)));
+      if (position.every(axis => Number.isFinite(axis) && axis >= 0 && axis <= 2048)) {
+        closeTour();
+        setTool(null);
+        centerOn(position, 4.3);
+        located = true;
+      }
+    }
+    if (located) { try { history.replaceState(null, '', '#' + hash); } catch {} }
+  }
   const encoded = hashState.get('share');
-  if (encoded && workspaceModule) { try { if (await applyShared(workspaceModule.decodeShare(encoded))) { history.replaceState(null, '', '#' + hashState); notify('已恢复分享的地图、筛选、绘图与炮兵配置。'); } } catch (error) { notify(error.message); } }
-  else { if (encoded && startupDimension === '3d') setDimension('3d'); if (hashState.get('tool') === 'artillery') await runAction('artillery'); }
-  window.addEventListener('hashchange', async () => { const hash = new URLSearchParams(location.hash.slice(1)); if (hash.has('share') && workspaceModule) { try { const record = workspaceModule.decodeShare(hash.get('share')); if (await applyShared(record)) history.replaceState(null, '', '#' + hash); } catch (error) { notify(error.message); } } });
+  if (encoded && workspaceModule) {
+    try {
+      if (await applyShared(workspaceModule.decodeShare(encoded))) {
+        history.replaceState(null, '', '#' + hashState);
+        notify('已恢复分享的地图方案。');
+      }
+    } catch (error) { notify(error.message); }
+  } else {
+    applyLocation(hashState);
+    if (encoded && startupDimension === '3d') setDimension('3d');
+    if (hashState.get('tool') === 'artillery') await runAction('artillery');
+  }
+  window.addEventListener('hashchange', async () => {
+    const hash = new URLSearchParams(location.hash.slice(1));
+    if (hash.has('share') && workspaceModule) {
+      try { if (await applyShared(workspaceModule.decodeShare(hash.get('share')))) history.replaceState(null, '', '#' + hash); }
+      catch (error) { notify(error.message); }
+    } else applyLocation(hash);
+  });
   scheduleRender();
 })();

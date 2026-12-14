@@ -1,3 +1,4 @@
+import { versionedAsset } from './asset-url.js';
 import { WEAPONS } from './artillery-data.js';
 import { weaponById, validPosition, gameToMap, mapToGame, firingVector, solveWeapon, correctedTarget, createTrajectory, sampleTerrainHeight } from './artillery-ballistics.js';
 
@@ -159,7 +160,7 @@ export class ArtilleryTool {
         this.manifestPromise ||= fetch('./assets/terrain/manifest.json').then(response => { if (!response.ok) throw new Error('高度清单缺失'); return response.json(); }).catch(error => { this.manifestPromise = null; throw error; });
         const descriptor = (await this.manifestPromise)[map.id];
         if (!descriptor) throw new Error('当前地图没有高度数据');
-        const response = await fetch('./' + descriptor.file);
+        const response = await fetch(versionedAsset('./' + descriptor.file, descriptor.sha256));
         if (!response.ok) throw new Error('高度文件缺失');
         const buffer = await response.arrayBuffer();
         if (buffer.byteLength !== descriptor.cols * descriptor.rows * 2) throw new Error('高度文件不完整');

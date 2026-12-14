@@ -52,7 +52,7 @@ def main():
             files.add(path)
     for relative in ['promotional-video/wardogs-promo-1080p.mp4', 'promotional-video/original-music.wav']:
         files.add(ROOT / relative)
-    for relative in ['index.html', 'map-data.js', 'vendor/three/three.module.js', 'assets/scene-manifest.json', 'assets/terrain/manifest.json', 'assets/models/bakurani/manifest.json', 'assets/models/ozeti/manifest.json', 'assets/models/zestafona/manifest.json']:
+    for relative in ['index.html', 'map-data.js', 'map-image-versions.js', 'asset-url.js', 'vendor/three/three.module.js', 'assets/scene-manifest.json', 'assets/terrain/manifest.json', 'assets/models/bakurani/manifest.json', 'assets/models/ozeti/manifest.json', 'assets/models/zestafona/manifest.json', 'assets/models/sabatulo/manifest.json', 'field-guide.html', 'data/game-index.json']:
         if ROOT / relative not in files:
             raise ValueError('Required runtime file missing: ' + relative)
     manifest = {'version': arguments.version, 'files': []}

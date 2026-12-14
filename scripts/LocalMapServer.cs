@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 
 public static class LocalMapServer {
@@ -87,10 +88,44 @@ public static class LocalMapServer {
         }
     }
 
-    static void Header(Stream stream, int status, string contentType, long length) {
-        string message = status == 200 ? "OK" : status == 404 ? "Not Found" : status == 405 ? "Method Not Allowed" : "Forbidden";
-        byte[] header = Encoding.ASCII.GetBytes("HTTP/1.1 " + status + " " + message + "\r\nContent-Type: " + contentType + "\r\nContent-Length: " + length + "\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
+    static void Header(Stream stream, int status, string contentType, long length, string cacheControl = "no-cache", string etag = null) {
+        string message = status == 200 ? "OK" : status == 304 ? "Not Modified" : status == 404 ? "Not Found" : status == 405 ? "Method Not Allowed" : "Forbidden";
+        string lengthHeader = status == 304 ? "" : "Content-Length: " + length + "\r\n";
+        string etagHeader = etag == null ? "" : "ETag: " + etag + "\r\n";
+        byte[] header = Encoding.ASCII.GetBytes("HTTP/1.1 " + status + " " + message + "\r\nContent-Type: " + contentType + "\r\n" + lengthHeader + "Cache-Control: " + cacheControl + "\r\n" + etagHeader + "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
         stream.Write(header, 0, header.Length);
+    }
+
+    static string VerifiedVersion(FileStream file, string path, string extension, string query) {
+        if (!path.StartsWith("/assets/", StringComparison.Ordinal) || (extension != ".webp" && extension != ".bin" && extension != ".glb")) return null;
+        string version = null;
+        foreach (string entry in query.Split('&')) {
+            string[] pair = entry.Split(new char[] { '=' }, 2);
+            if (Uri.UnescapeDataString(pair[0]) != "v") continue;
+            if (version != null || pair.Length != 2) return null;
+            version = Uri.UnescapeDataString(pair[1]);
+        }
+        if (version == null || !Regex.IsMatch(version, @"\A[0-9a-f]{64}\z")) return null;
+
+        using (SHA256 checksum = SHA256.Create()) {
+            string actual = BitConverter.ToString(checksum.ComputeHash(file)).Replace("-", "").ToLowerInvariant();
+            file.Position = 0;
+            return actual == version ? actual : null;
+        }
+    }
+
+    static bool EtagMatches(string[] lines, string etag) {
+        string value = etag.StartsWith("W/", StringComparison.Ordinal) ? etag.Substring(2) : etag;
+        for (int index = 1; index < lines.Length; index++) {
+            const string name = "If-None-Match:";
+            if (!lines[index].StartsWith(name, StringComparison.OrdinalIgnoreCase)) continue;
+            foreach (string tag in lines[index].Substring(name.Length).Split(',')) {
+                string candidate = tag.Trim();
+                if (candidate.StartsWith("W/", StringComparison.Ordinal)) candidate = candidate.Substring(2);
+                if (candidate == "*" || candidate == value) return true;
+            }
+        }
+        return false;
     }
     static void Serve(TcpClient client, string root) {
         try {
@@ -100,9 +135,12 @@ public static class LocalMapServer {
                 StringBuilder request = new StringBuilder();
                 while (request.Length < 8192) { int next = stream.ReadByte(); if (next < 0) return; request.Append((char)next); if (request.ToString().EndsWith("\r\n\r\n")) break; }
                 if (request.Length >= 8192) { Header(stream, 403, "text/plain", 0); return; }
-                string[] firstLine = request.ToString().Split(new string[] {"\r\n"}, StringSplitOptions.None)[0].Split(' ');
+                string[] lines = request.ToString().Split(new string[] {"\r\n"}, StringSplitOptions.None);
+                string[] firstLine = lines[0].Split(' ');
                 if (firstLine.Length != 3 || (firstLine[0] != "GET" && firstLine[0] != "HEAD")) { Header(stream, 405, "text/plain", 0); return; }
-                string raw = firstLine[1].Split('?')[0];
+                string[] target = firstLine[1].Split(new char[] { '?' }, 2);
+                string raw = target[0];
+                string query = target.Length == 2 ? target[1] : "";
                 if (!raw.StartsWith("/") || raw.IndexOf('\\') >= 0) { Header(stream, 403, "text/plain", 0); return; }
                 string path = Uri.UnescapeDataString(raw);
                 if (path == "/api/steam/players") {
@@ -123,10 +161,15 @@ public static class LocalMapServer {
                 string filename = Path.GetFullPath(Path.Combine(root, path == "/" ? "index.html" : path.TrimStart('/')));
                 if (!filename.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || path.IndexOf('\0') >= 0) { Header(stream, 403, "text/plain", 0); return; }
                 if (!File.Exists(filename)) { Header(stream, 404, "text/plain", 0); return; }
-                using (FileStream file = new FileStream(filename, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {
+                using (FileStream file = new FileStream(filename, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+                    string extension = Path.GetExtension(filename).ToLowerInvariant();
                     string type;
-                    if (!Types.TryGetValue(Path.GetExtension(filename), out type)) type = "application/octet-stream";
-                    Header(stream, 200, type, file.Length);
+                    if (!Types.TryGetValue(extension, out type)) type = "application/octet-stream";
+                    string digest = VerifiedVersion(file, path, extension, query);
+                    string cacheControl = digest == null ? "no-cache" : "public, max-age=31536000, immutable";
+                    string etag = digest == null ? "W/\"" + file.Length.ToString("x") + "-" + File.GetLastWriteTimeUtc(filename).Ticks.ToString("x") + "\"" : "\"" + digest + "\"";
+                    if (EtagMatches(lines, etag)) { Header(stream, 304, type, 0, cacheControl, etag); return; }
+                    Header(stream, 200, type, file.Length, cacheControl, etag);
                     if (firstLine[0] != "HEAD") file.CopyTo(stream);
                 }
             }

@@ -1,9 +1,13 @@
 import { TacticalDrawing, validShape, createLocalId } from './tactical-drawing.js';
 import { MapTools } from './map-tools.js';
 import { validArtilleryState } from './artillery.js';
+import { MAP_IDS, readFieldState, mergeFieldState, STORAGE_KEY } from './field-plans.js';
 
 const key = 'wardogs-map-workspace:v3';
-const mapIds = ['bakurani', 'ozeti', 'zestafona'];
+const mapIds = MAP_IDS;
+export const fieldSnapshot = () => readFieldState();
+export const prepareFieldImport = incoming => mergeFieldState(readFieldState(), incoming);
+export const saveFieldImport = state => localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
 const copy = value => JSON.parse(JSON.stringify(value));
 const validId = value => typeof value === 'string' && value.length < 160 && /^[a-z0-9:_.-]+$/i.test(value);
 const validFilters = value => value && typeof value === 'object' && !Array.isArray(value) && Object.values(value).every(entry => typeof entry === 'boolean');
@@ -38,6 +42,7 @@ export function decodeShare(encoded) {
   if (typeof encoded !== 'string' || encoded.length > 700000 || !/^[A-Za-z0-9_-]+$/.test(encoded)) throw new Error('分享链接格式无效。');
   const record = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(encoded.replace(/-/g, '+').replace(/_/g, '/')), character => character.charCodeAt(0))));
   if (!mapIds.includes(record.map) || !validFilters(record.layers) || record.artillery && !validArtilleryState(record.artillery) || record.shapes && (!Array.isArray(record.shapes) || record.shapes.length > 500 || !record.shapes.every(validShape))) throw new Error('分享链接包含无效的地图、绘图或炮兵数据。');
+  if (record.route !== undefined && (!Array.isArray(record.route) || record.route.length < 2 || record.route.length > 300 || !record.route.every(point => Array.isArray(point) && point.length === 2 && point.every(axis => Number.isFinite(axis) && axis >= 0 && axis <= 2048)))) throw new Error('分享链接的路线坐标无效。');
   if (record.display && (!['found', 'hidden'].every(field => Array.isArray(record.display[field]) && record.display[field].length <= 10000 && record.display[field].every(validId)) || typeof record.display.hideFound !== 'boolean' || !Number.isFinite(record.display.markerSize) || record.display.markerSize < .5 || record.display.markerSize > 2)) throw new Error('分享链接的地点状态无效。');
   if (record.areaLayers !== undefined && !validFilters(record.areaLayers)) throw new Error('分享链接的区域图层无效。');
   if (record.dimension && !['2d', '3d'].includes(record.dimension) || record.faction !== undefined && (!Number.isInteger(record.faction) || record.faction < 0 || record.faction > 3) || record.control !== undefined && (!Number.isInteger(record.control) || record.control < 0 || record.control > 100) || record.settings && !validFilters(record.settings)) throw new Error('分享链接的显示状态无效。');
@@ -64,7 +69,8 @@ export class MapWorkspace {
     this.callbacks.refresh();
     if (publish && this.connected) this.publish();
   }
-  visible(point) { const pointKey = this.callbacks.map().id + ':' + point.id; return !this.record.hidden.includes(pointKey) && (!this.record.hideFound || !this.record.found.includes(pointKey)); }
+  visible(point) { return !this.isHidden(point) && (!this.record.hideFound || !this.isFound(point)); }
+  isHidden(point) { return this.record.hidden.includes(this.callbacks.map().id + ':' + point.id); }
   isFound(point) { return this.record.found.includes(this.callbacks.map().id + ':' + point.id); }
   toggleFound(point) { this.toggle('found', point); }
   toggle(field, point) {
@@ -113,6 +119,10 @@ export class MapWorkspace {
   async share(artillery) {
     const state = this.callbacks.state();
     const record = { map: this.callbacks.map().id, dimension: state.dimension, layers: state.layers, settings: { grid: state.settings.grid, labels: state.settings.labels, zones: state.settings.zones }, areaLayers: state.settings.areaLayers, faction: state.faction, control: state.control, display: { found: this.record.found.filter(key => key.startsWith(this.callbacks.map().id + ':')), hidden: this.record.hidden.filter(key => key.startsWith(this.callbacks.map().id + ':')), hideFound: this.record.hideFound, markerSize: this.record.markerSize }, artillery: artillery || undefined, shapes: this.record.shapes.filter(shape => shape.mapId === this.callbacks.map().id) };
+    if (state.drawingMode === 'route' && state.drawing.length > 1) {
+      if (state.drawing.length > 300) { this.callbacks.notify('分享链接最多包含 300 个路点。'); return null; }
+      record.route = copy(state.drawing);
+    }
     if (record.shapes.length > 500) { this.callbacks.notify('分享链接最多包含 500 条绘图，请改用 JSON 备份。'); return null; }
     let encoded;
     try { encoded = encodeShare(record); } catch (error) { this.callbacks.notify(error.message); return null; }

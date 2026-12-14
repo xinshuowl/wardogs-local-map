@@ -2,6 +2,7 @@ import * as THREE from './vendor/three/three.module.js';
 import { shadowFrame } from './scene-shadows.js';
 
 const profiles = ['low', 'balanced', 'high'];
+const shadowIntervalMs = 100;
 
 export class ScenePerformance {
   constructor(terrain) {
@@ -35,28 +36,29 @@ export class ScenePerformance {
     const ratio = profile === 'high' ? 1.75 : profile === 'low' ? 1 : 1.25;
     terrain.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, ratio));
     const shadows = Boolean(settings.shadows && profile !== 'low');
-    if (terrain.renderer.shadowMap.enabled !== shadows) {
+    let shadowStateChanged = terrain.renderer.shadowMap.enabled !== shadows;
+    if (shadowStateChanged) {
       terrain.renderer.shadowMap.enabled = shadows;
       terrain.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       terrain.scene.traverse(object => { if (object.material) for (const material of Array.isArray(object.material) ? object.material : [object.material]) material.needsUpdate = true; });
     }
-    terrain.sun.castShadow = shadows;
     const resolution = profile === 'high' ? 2048 : 1024;
-    if (terrain.sun.shadow.mapSize.x !== resolution) {
-      terrain.sun.shadow.map?.dispose();
-      terrain.sun.shadow.map = null;
-      terrain.sun.shadow.mapSize.set(resolution, resolution);
+    for (const light of [terrain.sun, terrain.distantSun]) {
+      if (!light) continue;
+      light.castShadow = shadows;
+      if (light.shadow.mapSize.x !== resolution) {
+        light.shadow.map?.dispose();
+        light.shadow.map = null;
+        light.shadow.mapSize.set(resolution, resolution);
+        shadowStateChanged = true;
+      }
     }
-    if (terrain.distantSun) {
-      terrain.distantSun.castShadow = shadows;
-      const distant = terrain.distantSun.shadow;
-      if (distant.mapSize.x !== resolution) { distant.map?.dispose(); distant.map = null; distant.mapSize.set(resolution, resolution); }
-      distant.needsUpdate = shadows;
+    if (shadowStateChanged) {
+      this.shadowStamp = '';
+      this.distantShadowStamp = '';
+      terrain.renderer.shadowMap.needsUpdate = false;
     }
-    this.shadowStamp = '';
-    this.distantShadowStamp = '';
     terrain.renderer.shadowMap.autoUpdate = false;
-    terrain.renderer.shadowMap.needsUpdate = shadows;
     terrain.resize();
     if (changed) {
       this.benchmark = null;
@@ -102,7 +104,6 @@ export class ScenePerformance {
       }
     }
     this.previousCamera.copy(terrain.camera.position);
-    this.updateShadows(timestamp);
     if (timestamp - this.lastDisplay > 700) { this.display(); this.lastDisplay = timestamp; }
     if (this.benchmark && timestamp < this.benchmark.until) terrain.invalidate();
     else if (this.benchmark) {
@@ -124,35 +125,44 @@ export class ScenePerformance {
 
   updateShadows(timestamp) {
     const terrain = this.terrain;
-    const metadata = terrain.renderer.domElement?.dataset;
-    if (metadata) metadata.shadows = terrain.renderer.shadowMap.enabled ? terrain.distantSun ? 'cascaded' : 'local' : 'off';
-    if (!terrain.renderer.shadowMap.enabled) return;
-    const shadowRevision = terrain.shadowRevision || 0;
-    if (this.shadowStamp && timestamp - this.lastShadow < 100 && shadowRevision === this.shadowRevisionAtUpdate) {
-      terrain.invalidate?.();
+    const metadata = terrain.renderer.domElement.dataset;
+    if (!terrain.renderer.shadowMap.enabled) {
+      if (metadata.shadows !== 'off') {
+        metadata.shadows = 'off';
+        for (const key of ['shadowFarExtentMetres', 'shadowBlend', 'shadowExtentMetres', 'shadowTexelMetres', 'shadowNormalBiasMetres', 'shadowMapSize']) delete metadata[key];
+      }
       return;
     }
-    if (terrain.distantSun) {
-      const distantFrame = shadowFrame(terrain, true);
-      const distantStamp = [...distantFrame.target.toArray(), ...distantFrame.position.toArray(), distantFrame.extent, terrain.shadowRevision || 0].map(value => value.toFixed(4)).join(':') + ':' + terrain.props.group?.visible;
-      if (distantStamp !== this.distantShadowStamp) {
-        if (!this.distantShadowStamp || timestamp - this.lastDistantShadow >= 400) {
-          this.applyShadowFrame(terrain.distantSun, distantFrame);
-          terrain.distantSun.shadow.needsUpdate = true;
-          this.distantShadowStamp = distantStamp; this.lastDistantShadow = timestamp;
-          if (metadata) { metadata.shadowFarExtentMetres = String(Math.round(distantFrame.extentMetres)); metadata.shadowBlend = 'near-far-fade'; }
-        } else terrain.invalidate();
-      }
+    metadata.shadows = terrain.distantSun ? 'cascaded' : 'local';
+
+    const stampFor = frame => [
+      ...frame.target.toArray().map(value => value.toFixed(5)),
+      frame.extentMetres, frame.resolution, terrain.shadowRevision || 0, terrain.props.group?.visible
+    ].join(':');
+    const near = shadowFrame(terrain);
+    const nearStamp = stampFor(near);
+    const far = terrain.distantSun ? shadowFrame(terrain, true) : null;
+    const farStamp = far ? stampFor(far) : '';
+    const nearChanged = nearStamp !== this.shadowStamp;
+    const farChanged = far && farStamp !== this.distantShadowStamp;
+    if (!nearChanged && !farChanged) return;
+
+    // Schedule both changed cascades together, with a trailing frame after input stops.
+    if (this.shadowStamp && timestamp - this.lastShadow < shadowIntervalMs) {
+      terrain.invalidate();
+      return;
     }
-    const frame = shadowFrame(terrain);
-    const stamp = [...frame.target.toArray(), ...frame.position.toArray(), frame.extent, terrain.shadowRevision || 0].map(value => value.toFixed(5)).join(':') + ':' + terrain.props.group?.visible;
-    if (stamp === this.shadowStamp) return;
-    if (this.shadowStamp && timestamp - this.lastShadow < 100) { terrain.invalidate(); return; }
-    this.applyShadowFrame(terrain.sun, frame);
-    Object.assign(terrain.renderer.domElement.dataset, { shadowExtentMetres: String(frame.extentMetres), shadowTexelMetres: frame.texelMetres.toFixed(3), shadowNormalBiasMetres: '.16', shadowMapSize: String(frame.resolution) });
+    if (nearChanged) {
+      this.applyShadowFrame(terrain.sun, near);
+      this.shadowStamp = nearStamp;
+      Object.assign(metadata, { shadowExtentMetres: String(near.extentMetres), shadowTexelMetres: near.texelMetres.toFixed(3), shadowNormalBiasMetres: '.16', shadowMapSize: String(near.resolution) });
+    }
+    if (farChanged) {
+      this.applyShadowFrame(terrain.distantSun, far);
+      this.distantShadowStamp = farStamp;
+      Object.assign(metadata, { shadowFarExtentMetres: String(Math.round(far.extentMetres)), shadowBlend: 'near-far-fade' });
+    }
     this.lastShadow = timestamp;
-    this.shadowRevisionAtUpdate = shadowRevision;
-    this.shadowStamp = stamp;
   }
 
   applyShadowFrame(light, frame) {
@@ -164,6 +174,7 @@ export class ScenePerformance {
     shadow.camera.updateProjectionMatrix();
     shadow.bias = frame.bias;
     shadow.normalBias = frame.normalBias;
+    shadow.needsUpdate = true;
     this.terrain.renderer.shadowMap.needsUpdate = true;
   }
 
@@ -231,6 +242,6 @@ export class ScenePerformance {
     this.benchmark = null;
     this.shadowStamp = '';
     this.distantShadowStamp = '';
-    this.shadowRevisionAtUpdate = -1;
+    this.lastShadow = 0;
   }
 }

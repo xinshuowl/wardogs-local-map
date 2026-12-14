@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#141713">
+  <meta name="description" content="WARDOGS 战狗装备图鉴、配装、职业进度与基地规划">
+  <title>WARDOGS · 作战手册</title>
+  <link rel="icon" href="assets/wardogs-logo.webp" type="image/webp">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="field-guide.css">
+  <script src="map-data.js" defer></script>
+  <script type="module" src="field-guide.js"></script>
+</head>
+<body class="field-guide">
+  <header class="field-header">
+    <a class="brand" href="index.html" aria-label="返回战术地图"><img src="assets/wardogs-logo.webp" alt=""><span>WARDOGS<small>TACTICAL ATLAS</small></span></a>
+    <a class="field-map-link" id="field-map-link" href="index.html">← 战术地图</a>
+  </header>
+  <main class="field-shell">
+    <div class="field-banner">
+      <div>
+        <h1>作战手册</h1>
+        <p id="field-context">装备数据、配装与战场计划</p>
+      </div>
+      <a id="field-version" href="?view=updates" aria-label="查看数据版本与补丁">数据版本</a>
+    </div>
+    <nav id="field-nav" class="field-nav" aria-label="作战手册">
+      <a href="?view=codex" data-view="codex" aria-current="page">装备图鉴</a>
+      <a href="?view=loadout" data-view="loadout">配装</a>
+      <a href="?view=ballistics" data-view="ballistics">游戏内弹道</a>
+      <a href="?view=progress" data-view="progress">职业进度</a>
+      <a href="?view=base" data-view="base">基地规划</a>
+      <a href="?view=updates" data-view="updates">版本更新</a>
+      <a href="?view=community" data-view="community">服况与社区</a>
+    </nav>
+    <p id="field-message" class="field-message" role="status" hidden></p>
+    <section id="field-content" aria-busy="true" aria-label="手册内容"><p class="field-empty">正在读取游戏数据…</p></section>
+    <footer class="field-footer"><span>WARDOGS 非官方地图工具</span><a id="field-data-source" href="https://github.com/warpuppies/wardogs-data" target="_blank" rel="noopener noreferrer">wardogs-data 数据来源 ↗</a></footer>
+  </main>
+  <dialog id="field-share" class="field-dialog" aria-labelledby="field-share-title">
+    <form method="dialog">
+      <header><h2 id="field-share-title">分享方案</h2><button class="field-button" aria-label="关闭分享">关闭</button></header>
+    </form>
+    <p class="field-muted">接收者需要打开同一站点。跨设备使用本地地图时，也可下载 JSON 后导入。</p>
+    <label class="field-input">链接<input id="field-share-url" readonly spellcheck="false"></label>
+    <div class="field-actions"><button class="field-button accent" id="field-copy">复制链接</button><button class="field-button" id="field-download">下载 JSON</button></div>
+    <p id="field-share-status" role="status"></p>
+  </dialog>
+  <input id="field-import" type="file" accept=".json,application/json" hidden>
+</body>
+</html>

@@ -144,6 +144,8 @@ def build_scene(assets, landscape_sources=None):
         scenes[map_id] = {"detail": descriptor, "landscape": {**public_landscape(landscape), "directory": f"assets/landscape/{map_id}"}, "sky": source.get("sky"), "files": files}
         print(f"{map_id}: complete", flush=True)
     destination = assets / "scene-manifest.json"
+    if assets == ROOT / "assets":
+        scenes = {**previous, **scenes}
     temporary = destination.with_suffix(".json.part")
     temporary.write_text(json.dumps(scenes, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     temporary.replace(destination)

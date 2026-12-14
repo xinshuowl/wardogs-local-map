@@ -73,9 +73,40 @@ for (const multiDraw of [false, true]) {
   props.reset(); assert.equal(disposed, 1); material.dispose();
 }
 
+{
+  const terrain = { scene: new THREE.Scene(), metresToWorld: 1, renderer: { domElement: { dataset: {} } } };
+  const props = new PropView(terrain);
+  const released = [];
+  const bitmap = { close() { released.push('bitmap'); } };
+  const source = new THREE.Texture(bitmap);
+  const srgb = source.clone();
+  const linear = source.clone();
+  for (const [name, texture] of Object.entries({ source, srgb, linear })) {
+    props.textures.set(name, texture);
+    texture.addEventListener('dispose', () => released.push(name));
+  }
+  props.reset();
+  assert.deepEqual(released, ['source', 'srgb', 'linear', 'bitmap'], 'Release every texture variant before closing its bitmap once');
+}
+
 const repairs = JSON.parse(await readFile(new URL('../assets/material-surfaces/dark-surface-repairs.json', import.meta.url), 'utf8'));
-for (const map of ['bakurani', 'ozeti', 'zestafona']) {
+for (const map of ['bakurani', 'ozeti', 'zestafona', 'sabatulo']) {
   const manifest = JSON.parse(await readFile(new URL('../assets/models/' + map + '/manifest.json', import.meta.url), 'utf8'));
+  if (map === 'sabatulo') {
+    const original = JSON.parse(await readFile(new URL('../assets/models/sabatulo-materials-source.json', import.meta.url), 'utf8'));
+    const references = new Set();
+    for (const [name, material] of Object.entries(manifest.materials)) {
+      const source = original.materials[name];
+      for (const field of ['baseColor', 'normal', 'alpha']) {
+        assert.equal(material[field], source?.[field], name + ': original ' + field + ' is preserved');
+        if (field !== 'alpha' && source?.[field]) references.add(source[field]);
+      }
+    }
+    assert.equal(references.size, 351);
+    assert.deepEqual(manifest.materialCoverage, { available: references.size, referenced: references.size, fallback: 0 });
+    assert.deepEqual(new Set(Object.keys(manifest.textures)), references);
+    for (const texture of references) await access(new URL('../assets/models/sabatulo/textures/' + texture, import.meta.url));
+  }
   let repaired = 0;
   for (const [name, source] of Object.entries(manifest.materials)) {
     const material = resolveModelMaterial(name, source, manifest.materials);

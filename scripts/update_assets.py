@@ -157,7 +157,11 @@ def main():
         write_json(staged_models / f"{map_id}-materials-source.json", sources[map_id]["materials"])
     subprocess.run([sys.executable, str(ROOT / "scripts" / "build_models.py"), "--output-dir", str(staged_models), "--cache-dir", str(ROOT / "assets" / "models" / "source"), "--texture-size", "1024"], check=True, cwd=ROOT)
     subprocess.run([sys.executable, str(ROOT / "scripts" / "build_terrain.py"), "--assets-dir", str(staged_assets), "--cache-dir", str(ROOT / "assets" / "terrain" / "source")], check=True, cwd=ROOT)
-    build_scene(staged_assets, {map_id: source["landscape"] for map_id, source in sources.items()})
+    staged_scenes = build_scene(staged_assets, {map_id: source["landscape"] for map_id, source in sources.items()})
+    write_json(staged_assets / "scene-manifest.json", {**scenes, **staged_scenes})
+    live_terrain = json.loads((ROOT / "assets/terrain/manifest.json").read_text(encoding="utf-8-sig"))
+    staged_terrain = json.loads((staged_assets / "terrain/manifest.json").read_text(encoding="utf-8-sig"))
+    write_json(staged_assets / "terrain/manifest.json", {**live_terrain, **staged_terrain})
     (stage / "map-data.js").write_text(generated_points, encoding="utf-8")
     replacements = [(stage / "map-data.js", ROOT / "map-data.js")]
     for map_id in WORLDS:
@@ -167,7 +171,12 @@ def main():
     for filename in (staged_assets / "terrain").iterdir():
         if filename.is_file():
             replacements.append((filename, ROOT / "assets" / "terrain" / filename.name))
-    replacements.extend([(staged_assets / "scene-manifest.json", ROOT / "assets/scene-manifest.json"), (staged_assets / "landscape", ROOT / "assets/landscape"), (staged_assets / "terrain/detail", ROOT / "assets/terrain/detail")])
+    replacements.append((staged_assets / "scene-manifest.json", ROOT / "assets/scene-manifest.json"))
+    for map_id in WORLDS:
+        for section in ["landscape", "terrain/detail"]:
+            directory = staged_assets / section / map_id
+            if directory.is_dir():
+                replacements.append((directory, ROOT / "assets" / section / map_id))
     ensure_server_stopped()
     commit(replacements, backup)
     write_json(backup / "update-report.json", {"changes": changed, "baseMapVersion": "20260826", "backup": str(backup)})

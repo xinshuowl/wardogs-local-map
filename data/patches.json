@@ -1,0 +1,177 @@
+{
+  "schema": 1,
+  "checkedAt": "2026-12-04",
+  "news": "https://store.steampowered.com/news/app/1867240",
+  "patches": [
+    {
+      "version": "0.32",
+      "date": "2026-11-24",
+      "effectiveDate": "2026-11-25",
+      "title": "Sabatulo 加载及显示修复",
+      "source": "https://store.steampowered.com/news/app/1867240/view/1849827110448090",
+      "notes": [
+        "改善 Sabatulo 加载速度。",
+        "调整社区服务器加成提示和 CQ-2X Prism Combat Scope 准星。",
+        "修复玩家在线期间黄金交易所价格未刷新的问题。"
+      ]
+    },
+    {
+      "version": "0.31",
+      "date": "2026-11-19",
+      "title": "商店调价与载具解锁调整",
+      "source": "https://store.steampowered.com/news/app/1867240/view/1849827110428606",
+      "notes": [
+        "载具等级按公告单独展示，进度追踪依据对应版本的职业轨道。"
+      ],
+      "changes": [
+        {
+          "id": "Id.Item.50Cal",
+          "name": ".50 Cal",
+          "field": "vendorPrice",
+          "before": 250,
+          "after": 200,
+          "appliesToExport": 26615518
+        },
+        {
+          "id": "Id.Item.Bandage",
+          "name": "绷带",
+          "field": "vendorPrice",
+          "before": 200,
+          "after": 180,
+          "appliesToExport": 26615518
+        },
+        {
+          "id": "Id.Item.SuperBandage",
+          "name": "个人急救包",
+          "field": "vendorPrice",
+          "before": 800,
+          "after": 750,
+          "appliesToExport": 26615518
+        },
+        {
+          "id": "Id.Item.Molotov",
+          "name": "燃烧瓶",
+          "field": "vendorPrice",
+          "before": 340,
+          "after": 240,
+          "appliesToExport": 26615518
+        },
+        {
+          "id": "Id.Item.M249",
+          "name": "M249 SAW",
+          "field": "vendorPrice",
+          "before": 3200,
+          "after": 2800,
+          "referenceQuote": { "build": 26615518, "amount": 1 }
+        },
+        {
+          "id": "Id.Item.LMG_02",
+          "name": "PKM",
+          "field": "vendorPrice",
+          "before": 4100,
+          "after": 3600,
+          "appliesToExport": 26615518
+        },
+        {
+          "id": "Id.Item.Launcher_04",
+          "name": "9K333 Verba",
+          "field": "vendorPrice",
+          "before": 800,
+          "after": 600,
+          "appliesToExport": 26615518
+        },
+        {
+          "id": "Vehicle.Variant.Land.Tracked.TNK_04.Default",
+          "name": "T-72B3",
+          "field": "announcedUnlockLevel",
+          "before": 35,
+          "after": 27
+        },
+        {
+          "id": "Vehicle.Variant.Land.Tracked.TNK_01.Artillery",
+          "name": "SPH-2",
+          "field": "announcedUnlockLevel",
+          "before": 40,
+          "after": 32
+        },
+        {
+          "id": "Vehicle.Variant.Land.Tracked.TNK_01.AntiAir",
+          "name": "Flakpanzer Gepard",
+          "field": "announcedUnlockLevel",
+          "before": 45,
+          "after": 35
+        },
+        {
+          "id": "Vehicle.Variant.Land.Tracked.TNK_01.Heavy",
+          "name": "L2A6",
+          "field": "announcedUnlockLevel",
+          "before": 50,
+          "after": 45
+        }
+      ]
+    },
+    {
+      "version": "0.3.0",
+      "date": "2026-11-12",
+      "title": "第 3 赛季上线",
+      "source": "https://store.steampowered.com/news/app/1867240/view/1849192144183254",
+      "notes": [
+        "新增城市地图 Sabatulo、Limited Mode、多轨道解锁与追赶机制。"
+      ]
+    },
+    {
+      "version": "0.2.0",
+      "date": "2026-10-14",
+      "effectiveDate": "2026-10-15",
+      "title": "第 2 赛季商店调价",
+      "source": "https://store.steampowered.com/news/app/1867240/view/670630562731396445",
+      "notes": [
+        "收录当前导出缺少商店报价的装备在第 2 赛季的公告价。"
+      ],
+      "changes": [
+        {
+          "id": "Id.Item.AK74M",
+          "name": "AK74",
+          "field": "vendorPrice",
+          "before": 1600,
+          "after": 800
+        },
+        {
+          "id": "Id.Item.TAR21",
+          "name": "T-21",
+          "field": "vendorPrice",
+          "before": 600,
+          "after": 1200
+        },
+        {
+          "id": "Id.Item.WEPN_032",
+          "name": "GGX 18",
+          "field": "vendorPrice",
+          "before": 800,
+          "after": 1000
+        },
+        {
+          "id": "Id.Item.Vector",
+          "name": "Super-45",
+          "field": "vendorPrice",
+          "before": 2600,
+          "after": 5600
+        },
+        {
+          "id": "Id.Item.CGM4",
+          "name": "MAAWS",
+          "field": "vendorPrice",
+          "before": 2600,
+          "after": 2400
+        },
+        {
+          "id": "Id.Item.MMGL",
+          "name": "MGL-40",
+          "field": "vendorPrice",
+          "before": 6000,
+          "after": 7500
+        }
+      ]
+    }
+  ]
+}

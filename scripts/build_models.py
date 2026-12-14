@@ -19,8 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "assets" / "models"
 CACHE = TARGET / "source"
 CDN = "https://static.metaforge.app"
-WORLDS = {"bakurani": "kavkazi", "ozeti": "europe", "zestafona": "northamerica"}
-CENTRES = {"bakurani": [-8300.53, -11200.89], "ozeti": [-6376.36, -6110.97], "zestafona": [-1296, -2176]}
+WORLDS = {"bakurani": "kavkazi", "ozeti": "europe", "zestafona": "northamerica", "sabatulo": "russia"}
+CENTRES = {"bakurani": [-8300.53, -11200.89], "ozeti": [-6376.36, -6110.97], "zestafona": [-1296, -2176], "sabatulo": [-200, 0]}
 
 
 def fetch(url, destination, expected=None):
@@ -143,7 +143,7 @@ def build_texture(job):
         destination = TARGET / map_id / "textures" / filename
         destination.parent.mkdir(parents=True, exist_ok=True)
         image.save(destination, "WEBP", quality=88, method=4, exact=True)
-    return filename, {"width": image.width, "height": image.height, "bytes": destination.stat().st_size, "sourceSha256": hashlib.sha256(data).hexdigest()}
+    return filename, {"width": image.width, "height": image.height, "bytes": destination.stat().st_size, "sourceSha256": hashlib.sha256(data).hexdigest(), "sha256": hashlib.sha256(destination.read_bytes()).hexdigest()}
 
 
 def parallel(jobs, worker, workers, label):
@@ -157,13 +157,51 @@ def parallel(jobs, worker, workers, label):
     return results
 
 
+def build_material_pack(map_id, world, material_source, materials_needed, workers, texture_size):
+    materials = {name: material_source["materials"].get(name, {}) for name in sorted(materials_needed)}
+    texture_names = {description[field] for description in materials.values()
+                     for field in ("baseColor", "normal") if description.get(field)}
+    textures = {}
+    if material_source.get("textureFormat") == "ktx2":
+        # These exported content names also exist as WebP. Reuse matching local
+        # WebPs before downloading the map-specific exports from its CDN world.
+        for prior in ("bakurani", "ozeti", "zestafona"):
+            prior_root = ROOT / "assets" / "models" / prior
+            manifest_path = prior_root / "manifest.json"
+            if not manifest_path.is_file():
+                continue
+            previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+            for texture, descriptor in previous["textures"].items():
+                if texture in textures or texture not in texture_names:
+                    continue
+                validate_asset_name(texture)
+                original = prior_root / "textures" / texture
+                if not original.is_file() or max(descriptor["width"], descriptor["height"]) > texture_size:
+                    continue
+                data = original.read_bytes()
+                if len(data) != descriptor["bytes"] or hashlib.sha256(data).hexdigest() != descriptor["sha256"]:
+                    continue
+                destination = TARGET / map_id / "textures" / texture
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                if not destination.is_file() or destination.read_bytes() != data:
+                    destination.write_bytes(data)
+                textures[texture] = {**descriptor, "sharedFrom": prior}
+    missing = sorted(texture_names - textures.keys())
+    texture_world = world if material_source.get("textureFormat") == "ktx2" else material_source["world"]
+    jobs = [(map_id, texture_world, material_source["version"], texture, texture_size) for texture in missing]
+    textures.update(parallel(jobs, build_texture, workers, f"{map_id} textures"))
+    coverage = {"available": len(textures), "referenced": len(texture_names), "fallback": 0}
+    return {"materials": materials, "textures": dict(sorted(textures.items())), "materialCoverage": coverage}
+
+
 def build(map_id, workers, texture_size):
     world = WORLDS[map_id]
     source_file = TARGET / f"{map_id}-source.json"
     materials_file = TARGET / f"{map_id}-materials-source.json"
-    source = json.loads(fetch(f"https://metaforge.app/api/wardogs/map/{world}/props", source_file))
-    material_source = json.loads(fetch(f"https://metaforge.app/api/wardogs/map/{world}/prop-materials", materials_file))
-    if source["floatsPerInstance"] != 11 or material_source["world"] != world:
+    api_world = map_id if map_id == "sabatulo" else world
+    source = json.loads(fetch(f"https://metaforge.app/api/wardogs/map/{api_world}/props", source_file))
+    material_source = json.loads(fetch(f"https://metaforge.app/api/wardogs/map/{api_world}/prop-materials", materials_file))
+    if source["floatsPerInstance"] != 11 or material_source["world"] != api_world:
         raise ValueError("Unsupported model manifest")
     bundle_source = source["bundles"]
     if any(not isinstance(version, str) or not re.fullmatch(r"[a-f0-9]{8}", version) for version in [source["version"], bundle_source["version"], material_source["version"]]):
@@ -188,6 +226,23 @@ def build(map_id, workers, texture_size):
     live_path = ROOT / "assets" / "models" / map_id / "manifest.json"
     live_manifest = json.loads(live_path.read_text(encoding="utf-8")) if live_path.exists() else {}
     live_files = {Path(level["file"]).name: level for item in live_manifest.get("bundles", []) for level in item.get("lods", {"2": item}).values()} if live_manifest.get("bundleVersion") == bundle_source["version"] else {}
+    expected_dir = f"wardogs/prop-bundles/{world}/{bundle_source['version']}"
+    if bundle_source["dir"] != expected_dir:
+        raise ValueError("Unexpected geometry directory")
+
+    def prefetch_bundle(resource):
+        filename = validate_asset_name(resource["file"])
+        cache = CACHE / world / "bundles" / bundle_source["version"] / filename
+        live_file = ROOT / "assets" / "models" / map_id / "bundles" / filename
+        known = live_files.get(filename)
+        if not cache.exists() and known and live_file.exists() and hashlib.sha256(live_file.read_bytes()).hexdigest() == known.get("sha256"):
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(live_file, cache)
+        fetch(f"{CDN}/{expected_dir}/{filename}?v={bundle_source['version']}", cache, resource["bytes"])
+        return filename
+
+    resources = {resource["file"]: resource for bundle in bundles if set(bundle["meshes"]) & selected.keys() for resource in bundle["files"].values()}
+    parallel(list(resources.values()), prefetch_bundle, workers, f"{map_id} geometry downloads")
     materials_needed = set()
     bundle_manifest = []
     for bundle in bundles:
@@ -202,12 +257,9 @@ def build(map_id, workers, texture_size):
                 continue
             filename = validate_asset_name(resource["file"])
             cache = CACHE / world / "bundles" / bundle_source["version"] / filename
-            live_file = ROOT / "assets" / "models" / map_id / "bundles" / filename
-            known = live_files.get(filename)
-            if not cache.exists() and known and live_file.exists() and hashlib.sha256(live_file.read_bytes()).hexdigest() == known.get("sha256"):
-                cache.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(live_file, cache)
-            data = fetch(f"{CDN}/{bundle_source['dir']}/{filename}?v={bundle_source['version']}", cache, resource["bytes"])
+            data = cache.read_bytes()
+            if len(data) != resource["bytes"]:
+                raise ValueError(f"{filename}: unexpected cached bundle size")
             destination = TARGET / map_id / "bundles" / filename
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
@@ -229,10 +281,7 @@ def build(map_id, workers, texture_size):
             levels[str(lod)] = {"file": f"bundles/{filename}", "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
         bundle_manifest.append({**levels["2"], "meshes": sorted(chosen), "lods": levels})
         print(f"{map_id} geometry: {index + 1} bundles with LOD0/1/2", flush=True)
-    materials = {name: material_source["materials"].get(name, {}) for name in sorted(materials_needed)}
-    texture_names = {description[field] for description in materials.values() for field in ["baseColor", "normal"] if description.get(field)}
-    texture_jobs = [(map_id, world, material_source["version"], filename, texture_size) for filename in sorted(texture_names)]
-    textures = dict(parallel(texture_jobs, build_texture, workers, f"{map_id} textures"))
+    material_pack = build_material_pack(map_id, world, material_source, materials_needed, workers, texture_size)
     centre = CENTRES[map_id]
     candidates = [tile for tile in tiles if tile["centre"]]
     showcase = max(candidates, key=lambda tile: tile["counts"]["buildings"] / (1 + math.hypot(tile["centre"][0] - centre[0], tile["centre"][1] - centre[1]) / 700) ** 3)["centre"] if candidates else centre
@@ -243,18 +292,18 @@ def build(map_id, workers, texture_size):
         "sourceInstances": total_original, "counts": {kind: sum(tile["counts"][kind] for tile in tiles) for kind in ["buildings", "trees", "props"]},
         "policy": "Original LOD0/1/2 meshes and transforms with interior props and foliage details. Omit collision helpers, decals and sub-0.35m details. Runtime progressive LOD and distance culling.",
         "maximumTextureSize": texture_size, "showcaseMetres": showcase,
-        "meshes": selected, "bundles": bundle_manifest, "materials": materials, "textures": textures,
+        "meshes": selected, "bundles": bundle_manifest, **material_pack,
         "tiles": [{key: value for key, value in tile.items() if key != "centre"} for tile in sorted(tiles, key=lambda entry: (entry["z"], entry["x"]))],
         "source": f"https://metaforge.app/wardogs/map/{map_id}/3d",
     }
     destination = TARGET / map_id / "manifest.json"
     destination.write_text(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    print(f"{map_id}: {len(tiles)} tiles, {len(selected)} meshes, {sum(manifest['counts'].values()):,} retained components, {len(textures)} textures", flush=True)
+    print(f"{map_id}: {len(tiles)} tiles, {len(selected)} meshes, {sum(manifest['counts'].values()):,} retained components, {len(material_pack['textures'])} textures", flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Build genuine offline WARDOGS model packs from the public, versioned MetaForge resources.")
-    parser.add_argument("--maps", nargs="+", choices=list(WORLDS), default=list(WORLDS))
+    parser.add_argument("--maps", nargs="+", choices=list(WORLDS), default=[key for key in WORLDS if key != "sabatulo"])
     parser.add_argument("--workers", type=int, default=10)
     parser.add_argument("--texture-size", type=int, default=1024)
     parser.add_argument("--output-dir", type=Path)

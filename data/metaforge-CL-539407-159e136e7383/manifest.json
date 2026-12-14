@@ -1,0 +1,125 @@
+{
+  "schema": 1,
+  "provider": "MetaForge",
+  "source": "https://metaforge.app/wardogs",
+  "apiDocumentation": "https://metaforge.app/api-access",
+  "build": "CL-539407",
+  "patch": "0.32",
+  "changelogDate": "2026-11-25",
+  "retrievedAt": "2026-12-04T15:27:57+00:00",
+  "files": [
+    {
+      "file": "database.json",
+      "url": "https://metaforge.app/api/wardogs/database",
+      "bytes": 356377,
+      "sha256": "f77f56f5595ed382dddbdc0d8f2fcabd45e9d8fcf2a7982e6fabb6881a382b59",
+      "generatedAt": "2026-11-25"
+    },
+    {
+      "file": "ballistics.json",
+      "url": "https://metaforge.app/api/wardogs/ballistics",
+      "bytes": 64174,
+      "sha256": "f15fa963222ddd95e37c7e0d430a552de3d33fe1bf78b445e5e9e9dd4a83e53b",
+      "generatedAt": "2026-09-28"
+    },
+    {
+      "file": "armour.json",
+      "url": "https://metaforge.app/api/wardogs/armour",
+      "bytes": 472733,
+      "sha256": "6c504535e45c3bda290f76204f20f01a7ca2c049af430a3e7f2c03752f61ffe9",
+      "generatedAt": "2026-11-12"
+    },
+    {
+      "file": "attachment-stats.json",
+      "url": "https://metaforge.app/api/wardogs/attachment-stats",
+      "bytes": 69943,
+      "sha256": "182c2de9a269d32b3e9cf84e4c895c7658529d94cdbbc1ff2e1b3993e2fb5d58",
+      "generatedAt": "2026-11-12"
+    },
+    {
+      "file": "buildables.json",
+      "url": "https://metaforge.app/api/wardogs/buildables",
+      "bytes": 44983,
+      "sha256": "ae4179d5b5bade4fee2dd53bb2e5e20d533ccc9ad44931a8785ccb09e39df687",
+      "generatedAt": "2026-11-17"
+    },
+    {
+      "file": "vehicles.json",
+      "url": "https://metaforge.app/api/wardogs/vehicles",
+      "bytes": 3945,
+      "sha256": "b31425486e7671323aa6a80136b98a3e265d2b2c632b8b7c5272e8ec5883f00f",
+      "generatedAt": "2026-11-13"
+    },
+    {
+      "file": "progression.json",
+      "url": "https://metaforge.app/api/wardogs/progression",
+      "bytes": 489513,
+      "sha256": "9201a0c461780f4287d80cef5c8cae1f401989c4d5f5075da477ee68d6413820",
+      "generatedAt": "2026-11-19"
+    },
+    {
+      "file": "economy.json",
+      "url": "https://metaforge.app/api/wardogs/economy",
+      "bytes": 626166,
+      "sha256": "35317d6a80956c97ed67a796093f89c48063bacd607b9dd9e37ab2e8ab6c350e",
+      "generatedAt": "2026-11-13"
+    },
+    {
+      "file": "skins.json",
+      "url": "https://metaforge.app/api/wardogs/skins",
+      "bytes": 15548,
+      "sha256": "c2d9bdc2ed3a875071fbdcfa1fcd131c7129fb7e2e246cab8e7e9a85fc58295c",
+      "generatedAt": "2026-11-13"
+    },
+    {
+      "file": "changelog.json",
+      "url": "https://metaforge.app/api/wardogs/changelog",
+      "bytes": 2760,
+      "sha256": "b49a13fc4a0d5faf38e4a1ad0c77f3e22bec8573ab721d285d0c10036edd54a5"
+    },
+    {
+      "file": "patch-notes.json",
+      "url": "https://metaforge.app/api/wardogs/patch-notes",
+      "bytes": 3958,
+      "sha256": "d7f2d6dbe9fa547abc34e9280fa499e84041f42575770a1142909a3ec09f6a17"
+    },
+    {
+      "file": "map-bakurani.json",
+      "url": "https://metaforge.app/api/wardogs/map/kavkazi",
+      "bytes": 43909,
+      "sha256": "1d2bb82ff5170a54605a2e0907492eccf698155bd2bdd2505b1e11a483205dd3",
+      "terrainVersions": [
+        "357e551c",
+        "5849d968"
+      ]
+    },
+    {
+      "file": "map-ozeti.json",
+      "url": "https://metaforge.app/api/wardogs/map/europe",
+      "bytes": 33299,
+      "sha256": "0b1f589f0482bddf7d1cb977575284d17e0684a38bf281273947a6171406c48a",
+      "terrainVersions": [
+        "a793a450"
+      ]
+    },
+    {
+      "file": "map-zestafona.json",
+      "url": "https://metaforge.app/api/wardogs/map/northamerica",
+      "bytes": 36025,
+      "sha256": "d274147a29d557bdab0978b4c5ab1c985198cd03b840958cb4fbd07c6a2d0f70",
+      "terrainVersions": [
+        "9bec371c"
+      ]
+    },
+    {
+      "file": "map-sabatulo.json",
+      "url": "https://metaforge.app/api/wardogs/map/sabatulo",
+      "bytes": 7370,
+      "sha256": "ec9a893171c3a62dbbe393c73e6d32397f1c79e8537cd6cae951c4c28d2cad52",
+      "terrainVersions": [
+        "3afd7c2c",
+        "ae4e87ad"
+      ]
+    }
+  ]
+}

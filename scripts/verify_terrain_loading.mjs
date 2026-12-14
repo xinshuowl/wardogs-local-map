@@ -21,9 +21,10 @@ function deferred() {
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
-const mapFor = id => ({ id, bounds: [0, 0, 102400], center: [1024, 1024], detail: { x: 512, y: 512, size: 512 }, image: id + '.webp', detailImage: id + '-detail.webp' });
+const mapFor = id => ({ id, bounds: [0, 0, 102400], center: [1024, 1024], detail: { x: 512, y: 512, size: 512 }, preview: id + '-preview.webp', image: id + '.webp', detailImage: id + '-detail.webp' });
 const descriptorFor = id => ({ file: id + '.bin', cols: 129, rows: 129, sampleMetres: 8, origin: [0, 0], step: [800, 800], minimumMetres: 0, maximumMetres: 0, heightOffset: 0, heightScale: 100 });
 const flatBuffer = () => new Uint16Array(129 * 129).fill(32768).buffer;
+const sceneRecords = Object.fromEntries(['terrain-test', 'older', 'newer'].map(id => [id, { sky: { world: id } }]));
 
 function terrainFor(map = mapFor('terrain-test')) {
   const terrain = Object.create(TerrainView.prototype);
@@ -32,10 +33,16 @@ function terrainFor(map = mapFor('terrain-test')) {
     descriptor: descriptorFor(map.id), heights: new Uint16Array(129 * 129).fill(32768),
     scene: new THREE.Scene(), overlayGroup: new THREE.Group(), gridGroup: new THREE.Group(), drawingGroup: new THREE.Group(),
     camera: new THREE.PerspectiveCamera(), controls: { target: new THREE.Vector3(), getDistance: () => 20, update() {} },
+    sun: new THREE.DirectionalLight(), hemisphere: new THREE.HemisphereLight(),
     renderer: { domElement: { dataset: {} }, shadowMap: {}, capabilities: { maxTextureSize: 16, getMaxAnisotropy: () => 1 } },
     props: { settings: { buildings: false, trees: false, props: false, loading: 'stream' }, report() {}, reset() {}, loadMap() {}, wake() {} },
     performance: { clear() {} }, artillery: { clear() {}, update() {} }, callbacks: {},
-    environment: { loaded: [], clear() {}, load(nextMap) { this.loaded.push(nextMap.id); } },
+    environment: {
+      loaded: [], sky: null,
+      clear() { this.sky = null; },
+      skyFor(sky) { this.sky = sky; },
+      load(nextMap) { this.loaded.push(nextMap.id); }
+    },
     invalidate() {}, focus() {}, createSkirt() {}, createGrid() {}, setSettings() {}, targetPosition: () => map.center
   });
   terrain.terrainMaterial = new THREE.MeshStandardMaterial();
@@ -46,9 +53,11 @@ function terrainFor(map = mapFor('terrain-test')) {
 
 function installMapFetch(mapIds) {
   const manifest = Object.fromEntries(mapIds.map(id => [id, descriptorFor(id)]));
-  globalThis.fetch = async url => String(url).endsWith('manifest.json')
-    ? { ok: true, json: async () => manifest }
-    : { ok: true, arrayBuffer: async () => flatBuffer() };
+  globalThis.fetch = async url => {
+    if (url === './assets/scene-manifest.json') return { ok: true, json: async () => sceneRecords };
+    if (url === 'assets/terrain/manifest.json') return { ok: true, json: async () => manifest };
+    return { ok: true, arrayBuffer: async () => flatBuffer() };
+  };
 }
 
 function walkerFor(terrain) {
@@ -69,7 +78,7 @@ try {
   globalThis.window = { devicePixelRatio: 1 };
   globalThis.document = { createElement: () => ({ getContext: () => ({ drawImage() {} }) }) };
   globalThis.Image = class {
-    set src(value) { this.url = value; queueMicrotask(() => this.onload()); }
+    set src(value) { this.url = value; queueMicrotask(() => this.onload?.()); }
   };
   detailHeights.record = async () => ({ descriptor: null });
 
@@ -79,7 +88,7 @@ try {
     const successfulFetch = globalThis.fetch;
     let manifestRequests = 0;
     globalThis.fetch = async url => {
-      if (String(url).endsWith('manifest.json') && ++manifestRequests === 1) throw new Error('transient manifest failure');
+      if (url === 'assets/terrain/manifest.json' && ++manifestRequests === 1) throw new Error('transient manifest failure');
       return successfulFetch(url);
     };
     await assert.rejects(terrain.loadMap(terrain.map), /transient manifest failure/);
@@ -89,6 +98,10 @@ try {
     assert.equal(terrain.mesh.castShadow, true);
     assert.equal(terrain.terrainMaterial.shadowSide, THREE.FrontSide);
     assert.equal(terrain.mesh.customDepthMaterial, terrain.terrainDepthMaterial);
+    assert.equal(terrain.renderer.domElement.dataset.terrainTexture, 'preview');
+    assert.equal(terrain.textureSources[1], null);
+    assert.equal(terrain.environment.sky.world, 'terrain-test', 'First frame already has the active map atmosphere');
+    assert.deepEqual(terrain.environment.loaded, []);
     let depthDisposals = 0;
     terrain.terrainDepthMaterial.addEventListener('dispose', () => depthDisposals++);
     terrain.clearTerrain();
@@ -100,7 +113,12 @@ try {
     installMapFetch(['older', 'newer']);
     const successfulFetch = globalThis.fetch;
     const olderBuffer = deferred();
-    globalThis.fetch = async url => url === 'older.bin' ? { ok: true, arrayBuffer: () => olderBuffer.promise } : successfulFetch(url);
+    let olderSignal;
+    globalThis.fetch = async (url, options) => {
+      if (url !== 'older.bin') return successfulFetch(url);
+      olderSignal = options.signal;
+      return { ok: true, arrayBuffer: () => olderBuffer.promise };
+    };
     const olderLoad = terrain.loadMap(mapFor('older'));
     await flush();
     assert.equal(await terrain.loadMap(mapFor('newer')), true);
@@ -108,27 +126,36 @@ try {
     olderBuffer.resolve(flatBuffer());
     assert.equal(await olderLoad, false);
     assert.equal(terrain.map.id, 'newer'); assert.equal(terrain.mesh, newerMesh);
-    assert.deepEqual(terrain.environment.loaded, ['newer']);
+    assert.equal(terrain.environment.sky.world, 'newer');
+    assert.equal(olderSignal.aborted, true);
+    assert.deepEqual(terrain.environment.loaded, []);
     terrain.clearTerrain();
   });
 
-  await check('failed precision metadata leaves the map retryable without invalidating a newer load', async () => {
+  await check('failed precision metadata leaves base 3D usable and retries in place', async () => {
     const terrain = terrainFor();
     installMapFetch(['terrain-test', 'older', 'newer']);
     let records = 0;
     detailHeights.record = async () => { if (++records === 1) throw new Error('transient scene manifest failure'); return { descriptor: null }; };
-    await assert.rejects(terrain.loadMap(terrain.map), /transient scene manifest failure/);
-    assert.equal(terrain.ready, false);
     assert.equal(await terrain.loadMap(terrain.map), true);
-    assert.equal(terrain.ready, true);
-    const olderRecord = deferred();
-    detailHeights.record = async map => map.id === 'older' ? olderRecord.promise : { descriptor: null };
-    const olderLoad = terrain.loadMap(mapFor('older'));
+    const mesh = terrain.mesh;
+    terrain.startTerrainEnhancements();
+    assert.equal(records, 0, 'precision metadata must wait until the first terrain render');
+    terrain.hasRenderedTerrain = true;
+    terrain.startTerrainEnhancements();
     await flush();
-    await terrain.loadMap(mapFor('newer'));
-    const rejection = assert.rejects(olderLoad, /late metadata failure/);
-    olderRecord.reject(new Error('late metadata failure')); await rejection;
-    assert.equal(terrain.ready, true); assert.equal(terrain.map.id, 'newer');
+    const metadata = terrain.renderer.domElement.dataset;
+    assert.equal(terrain.ready, true);
+    assert.match(metadata.detailHeightError, /transient scene manifest failure/);
+    assert.equal(metadata.terrainTexture, 'detail');
+    assert.equal(terrain.terrainEnhancements.heights, 'error');
+    assert.deepEqual(terrain.environment.loaded, ['terrain-test'], 'Height failures do not block available ground materials');
+    terrain.startTerrainEnhancements();
+    await flush();
+    assert.equal(records, 2);
+    assert.equal(metadata.detailHeightError, undefined);
+    assert.equal(terrain.mesh, mesh);
+    assert.deepEqual(terrain.environment.loaded, ['terrain-test']);
     terrain.clearTerrain();
     detailHeights.record = async () => ({ descriptor: null });
   });
@@ -139,15 +166,60 @@ try {
     const olderRecord = deferred();
     const newerDescriptor = { ratio: 4 };
     detailHeights.record = async map => map.id === 'older' ? olderRecord.promise : { descriptor: newerDescriptor };
-    const olderLoad = terrain.loadMap(mapFor('older'));
+    assert.equal(await terrain.loadMap(mapFor('older')), true);
+    terrain.hasRenderedTerrain = true;
+    terrain.startTerrainEnhancements();
     await flush();
     assert.equal(await terrain.loadMap(mapFor('newer')), true);
+    terrain.hasRenderedTerrain = true;
+    terrain.startTerrainEnhancements();
+    await flush();
     olderRecord.resolve({ descriptor: { ratio: 8 } });
-    assert.equal(await olderLoad, false);
+    await flush();
     assert.equal(terrain.detailDescriptor, newerDescriptor);
     assert.deepEqual(terrain.environment.loaded, ['newer']);
     terrain.clearTerrain();
     detailHeights.record = async () => ({ descriptor: null });
+  });
+
+  await check('slow and failed textures leave an immediately usable terrain and upgrade without rebuilding it', async () => {
+    const terrain = terrainFor();
+    installMapFetch(['terrain-test']);
+    const NormalImage = globalThis.Image;
+    const requests = new Map();
+    globalThis.Image = class extends NormalImage {
+      set src(url) { requests.set(url, this); if (url.endsWith('-preview.webp')) super.src = url; }
+    };
+    try {
+      assert.equal(await terrain.loadMap(terrain.map), true);
+      const mesh = terrain.mesh;
+      const preview = terrain.terrainMaterial.map;
+      let disposed = 0;
+      preview.addEventListener('dispose', () => disposed++);
+      assert.deepEqual([...requests.keys()], ['terrain-test-preview.webp']);
+      terrain.hasRenderedTerrain = true;
+      terrain.startTerrainEnhancements();
+      await flush();
+      assert.equal(terrain.ready, true);
+      assert.equal(terrain.textureSources[1], null);
+      requests.get('terrain-test-detail.webp').onerror();
+      requests.get('terrain-test.webp').onload();
+      await flush();
+      assert.equal(terrain.renderer.domElement.dataset.terrainTexture, 'full');
+      assert.equal(disposed, 1);
+      const full = terrain.terrainMaterial.map;
+      full.addEventListener('dispose', () => disposed++);
+      terrain.startTerrainEnhancements();
+      await flush();
+      requests.get('terrain-test-detail.webp').onload();
+      await flush();
+      assert.equal(terrain.renderer.domElement.dataset.terrainTexture, 'detail');
+      assert.equal(disposed, 2);
+      assert.equal(terrain.mesh, mesh);
+    } finally {
+      terrain.clearTerrain();
+      globalThis.Image = NormalImage;
+    }
   });
 
   await check('clearing a detail patch restores pickable terrain during sliced replacement', () => {
@@ -285,7 +357,7 @@ try {
   });
 
   const landscape = { directory: 'mock-landscape', files: ['mask'], layers: ['early', 'late'] };
-  globalThis.fetch = async () => ({ ok: true, json: async () => ({ 'environment-test': { landscape } }) });
+  sceneRecords['environment-test'] = { landscape };
   function environmentFor() {
     const terrain = terrainFor(mapFor('environment-test'));
     terrain.environment = new TerrainEnvironment(terrain);

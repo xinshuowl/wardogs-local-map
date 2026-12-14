@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import vm from 'node:vm';
 import { resolve } from 'node:path';
 import { GLTFLoader } from '../vendor/three/GLTFLoader.js';
 import { MeshoptDecoder } from '../vendor/three/meshopt_decoder.module.js';
@@ -15,13 +16,56 @@ const assert = (condition, message) => { if (!condition) throw new Error(message
 const digest = buffer => createHash('sha256').update(buffer).digest('hex');
 const maps = JSON.parse((await readFile(resolve(root, 'map-data.js'), 'utf8')).replace(/^window.WARDOGS_MAPS = /, '').trim().replace(/;$/, ''));
 const heights = JSON.parse(await readFile(resolve(root, 'assets/terrain/manifest.json'), 'utf8'));
+const imageVersionScript = await readFile(resolve(root, 'map-image-versions.js'), 'utf8');
+const imageVersions = JSON.parse(imageVersionScript.slice(imageVersionScript.indexOf('{')).trim().replace(/;$/, ''));
+const indexHtml = await readFile(resolve(root, 'index.html'), 'utf8');
+const preloadBlock = indexHtml.match(/<!-- MAP_PREVIEW_PRELOAD_START -->([\s\S]*?)<!-- MAP_PREVIEW_PRELOAD_END -->/);
+assert(preloadBlock, 'Missing generated early map preview preload');
+assert(indexHtml.indexOf('<!-- MAP_PREVIEW_PRELOAD_START -->') < indexHtml.indexOf('<script src=\"map-data.js\" defer></script>'), 'Map preview preload must run before map application data');
+assert(indexHtml.indexOf('<!-- MAP_PREVIEW_PRELOAD_START -->') < indexHtml.indexOf('<link rel=\"stylesheet\" href=\"styles.css\">'), 'Map preview preload must run before blocking stylesheets');
+assert(preloadBlock[1].includes("preload.rel = 'preload'") && preloadBlock[1].includes("preload.as = 'image'") && preloadBlock[1].includes("preload.fetchPriority = 'low'"), 'Map preview preload must stay low-priority before CSS so it cannot delay first paint');
+assert(preloadBlock[1].includes("localStorage.getItem('wardogs-local-atlas:v1')"), 'Map preview preload must match the saved map when there is no map hash');
+const preloadScript = preloadBlock[1].match(/<script>([\s\S]*?)<\/script>/);
+assert(preloadScript, 'Missing executable early map preview preload');
+const resolvePreload = (protocol, hash, stored) => {
+  let hint;
+  vm.runInNewContext(preloadScript[1], {
+    location: { protocol, hash }, URLSearchParams,
+    localStorage: { getItem: () => stored },
+    document: { createElement: () => ({}), head: { append: value => { hint = value; } } }
+  });
+  return hint?.href;
+};
+for (const map of Object.values(maps)) {
+  assert(resolvePreload('http:', '#map=' + map.id, null) === map.preview + '?v=' + imageVersions[map.preview], 'Deep-link preload must target ' + map.id);
+  assert(resolvePreload('http:', '', JSON.stringify({ mapId: map.id })) === map.preview + '?v=' + imageVersions[map.preview], 'Saved-map preload must target ' + map.id);
+}
+assert(resolvePreload('http:', '#map=invalid', JSON.stringify({ mapId: 'sabatulo' })) === maps.sabatulo.preview + '?v=' + imageVersions[maps.sabatulo.preview], 'Invalid map links must use the same saved-map fallback as app startup');
+assert(resolvePreload('http:', '#share=encoded', JSON.stringify({ mapId: 'sabatulo' })) === undefined, 'Shared maps must not preload an unrelated base map');
+assert(resolvePreload('file:', '', null) === undefined, 'File URLs must not preload versioned images');
+for (const map of Object.values(maps)) {
+  assert(preloadBlock[1].includes(JSON.stringify(map.id) + ':' + JSON.stringify(imageVersions[map.preview])), 'Stale early preview version for ' + map.id);
+}
+assert(resolvePreload('http:', '', null) === maps.bakurani.preview + '?v=' + imageVersions[maps.bakurani.preview], 'Default preview preload must target Bakurani');
+for (const map of Object.values(maps)) {
+  for (const path of [map.preview, map.image, map.detailImage]) {
+    assert(digest(await readFile(resolve(root, path))) === imageVersions[path], 'Stale map image version ' + path);
+  }
+  const descriptor = heights[map.id];
+  if (descriptor.sha256) assert(digest(await readFile(resolve(root, descriptor.file))) === descriptor.sha256, 'Stale height version ' + descriptor.file);
+}
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 await MeshoptDecoder.ready;
 globalThis.matchMedia = () => ({ matches: false });
 const summary = [];
-for (const mapId of ['bakurani', 'ozeti', 'zestafona']) {
+for (const mapId of Object.keys(maps)) {
   const base = resolve(root, 'assets/models', mapId);
   const manifest = JSON.parse(await readFile(resolve(base, 'manifest.json'), 'utf8'));
+  for (const [filename, texture] of Object.entries(manifest.textures || {})) {
+    if (!texture.sha256) continue;
+    const buffer = await readFile(resolve(base, 'textures', filename));
+    assert(buffer.length === texture.bytes && digest(buffer) === texture.sha256, 'Stale model texture version ' + mapId + '/' + filename);
+  }
   const counts = { buildings: 0, trees: 0, props: 0 };
   let files = 0;
   let geometryFiles = 0;

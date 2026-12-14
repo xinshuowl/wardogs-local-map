@@ -1,4 +1,5 @@
 import array
+import hashlib
 import argparse
 import json
 import re
@@ -48,12 +49,13 @@ def download_tile(job):
 
 def build():
     TARGET.mkdir(parents=True, exist_ok=True)
-    manifest = {}
+    target_manifest = TARGET / "manifest.json"
+    manifest = json.loads(target_manifest.read_text(encoding="utf-8-sig")) if target_manifest.exists() else {}
     for map_id in MAPS:
         descriptor = json.loads((ASSETS / f"{map_id}-source.json").read_text(encoding="utf-8"))["terrain"]
         grid = descriptor["grid"]
         tiles = descriptor["tiles"]
-        expected_world = {"bakurani": "kavkazi", "ozeti": "europe", "zestafona": "northamerica"}[map_id]
+        expected_world = {"bakurani": "kavkazi", "ozeti": "europe", "zestafona": "northamerica", "sabatulo": "russia"}[map_id]
         if descriptor["world"] != expected_world or not re.fullmatch(r"[a-f0-9]{8}", tiles["version"]):
             raise ValueError("Unexpected terrain world or source version")
         if any(type(grid[key]) is not int or not 2 <= grid[key] <= 4096 for key in ["cols", "rows"]):
@@ -74,11 +76,12 @@ def build():
         if sys.byteorder != "little":
             reduced.byteswap()
         filename = f"{map_id}-height-native.bin"
-        (TARGET / filename).write_bytes(reduced.tobytes())
+        payload = reduced.tobytes()
+        (TARGET / filename).write_bytes(payload)
         origin_x = descriptor["location"]["x"] + grid["quadOriginX"] * descriptor["scale"]["x"]
         origin_y = descriptor["location"]["y"] + grid["quadOriginY"] * descriptor["scale"]["y"]
         manifest[map_id] = {
-            "file": f"assets/terrain/{filename}", "cols": (grid["cols"] - 1) // stride + 1, "rows": (grid["rows"] - 1) // stride + 1,
+            "file": f"assets/terrain/{filename}", "sha256": hashlib.sha256(payload).hexdigest(), "cols": (grid["cols"] - 1) // stride + 1, "rows": (grid["rows"] - 1) // stride + 1,
             "origin": [origin_x, origin_y], "step": [grid["stepQuads"] * stride * descriptor["scale"]["x"], grid["stepQuads"] * stride * descriptor["scale"]["y"]],
             "heightOffset": descriptor["location"]["z"], "heightScale": descriptor["scale"]["z"] / 128,
             "minimumMetres": round((descriptor["location"]["z"] + (actual_minimum - 32768) / 128 * descriptor["scale"]["z"]) / 100, 3),
@@ -86,7 +89,7 @@ def build():
             "world": descriptor["world"], "sourceVersion": tiles["version"], "sourceGrid": [grid["cols"], grid["rows"]], "sampleMetres": grid["stepQuads"] * stride * descriptor["scale"]["x"] / 100,
         }
         print(f"{map_id}: {manifest[map_id]['cols']} x {manifest[map_id]['rows']}, {len(reduced) * 2:,} bytes, {actual_minimum}..{actual_maximum}", flush=True)
-    (TARGET / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    target_manifest.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ import { ShaderWarmup } from './shader-warmup.js';
 import { resolveModelMaterial } from './model-materials.js';
 import { applySceneShadows } from './scene-shadows.js';
 import { splitMirroredInstances } from './model-geometry.js';
+import { versionedAsset } from './asset-url.js';
 
 let decoderWorkers = 0;
 if (MeshoptDecoder.supported && typeof Worker === 'function') {
@@ -109,7 +110,13 @@ export class PropView {
     for (const batches of this.batches?.values() || []) for (const batch of batches) { this.group.remove(batch); batch.dispose(); }
     for (const parts of this.prototypes?.values() || []) for (const part of parts) part.geometry.dispose();
     for (const material of new Set(this.materials?.values() || [])) if (!this.shaderWarmup?.deferMaterialDisposal(material)) material.dispose();
-    for (const texture of this.textures?.values() || []) { texture.dispose(); texture.image?.close?.(); }
+    const bitmaps = new Set();
+    // Dispose all GPU texture variants before closing their shared ImageBitmap.
+    for (const texture of this.textures?.values() || []) {
+      if (texture.image?.close) bitmaps.add(texture.image);
+      texture.dispose();
+    }
+    for (const bitmap of bitmaps) bitmap.close();
     this.controller = new AbortController();
     this.assetQueue = new LocalQueue(2, this.controller.signal);
     this.textureQueue = new LocalQueue(6, this.controller.signal);
@@ -223,7 +230,7 @@ export class PropView {
     const job = queue.add(async () => {
       if (!preload && !this.wantedTiles.some(wanted => wanted.key === tile.key)) return;
       if (preload && this.settings.loading !== 'preload') return;
-      const buffer = await this.read(base + tile.file, tile.bytes, generation);
+      const buffer = await this.read(versionedAsset(base + tile.file, tile.sha256), tile.bytes, generation);
       const groups = decodeTile(buffer, manifest);
       if (generation !== this.generation) return;
       for (const group of groups) group.order = tile.order || 0;
@@ -249,7 +256,7 @@ export class PropView {
     if (!descriptor) return;
     const base = this.base;
     const job = this.assetQueue.add(async () => {
-      const buffer = await this.read(base + descriptor.file, descriptor.bytes, generation);
+      const buffer = await this.read(versionedAsset(base + descriptor.file, descriptor.sha256), descriptor.bytes, generation);
       const gltf = await this.loader.parseAsync(buffer, base);
       gltf.scene.updateMatrixWorld(true);
       const meshes = [];
@@ -339,8 +346,8 @@ export class PropView {
     if (!source) {
       source = this.textureQueue.add(async () => {
         const url = filename.startsWith('@') ? 'assets/material-surfaces/' + filename.slice(1) : base + 'textures/' + filename;
-        const buffer = await this.read(url, undefined, generation);
         const size = this.manifest.textures?.[filename];
+        const buffer = await this.read(versionedAsset(url, size?.sha256), size?.bytes, generation);
         const limit = this.terrain.renderProfile === 'low' ? 512 : this.manifest.maximumTextureSize || 1024;
         const factor = size ? Math.min(1, limit / Math.max(size.width, size.height)) : 1;
         const resize = size && factor < 1 ? { resizeWidth: Math.max(1, Math.round(size.width * factor)), resizeHeight: Math.max(1, Math.round(size.height * factor)) } : {};

@@ -66,7 +66,9 @@ export function shadowFrame(terrain, distant = false) {
   const extent = extentMetres * factor;
   const resolution = terrain.renderProfile === 'high' ? 2048 : 1024;
   const texel = extent * 2 / resolution;
-  for (const axis of [horizontal, vertical]) {
+  // Snapping the depth axis also keeps tiny motion from invalidating an
+  // otherwise unchanged orthographic projection.
+  for (const axis of [horizontal, vertical, direction]) {
     const coordinate = target.dot(axis);
     target.addScaledVector(axis, Math.round(coordinate / texel) * texel - coordinate);
   }
